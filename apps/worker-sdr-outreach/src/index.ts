@@ -3886,26 +3886,32 @@ export async function runDailyAutoFeederAndLoop(options?: {
     ]);
 
     const pendingByInboxId = new Map<number, number>();
+    let unpinnedPendingCount = 0;
     for (const pd of pendingTodayDrafts) {
       if (pd.senderInboxId) {
         pendingByInboxId.set(pd.senderInboxId, (pendingByInboxId.get(pd.senderInboxId) || 0) + 1);
+      } else {
+        unpinnedPendingCount++;
       }
     }
 
     const inboxMap = new Map(activeInboxes.map((mb) => [mb.id, mb]));
     const remainingSlotsByInboxId = new Map<number, number>();
     let rawRemainingPoolQuota = 0;
+    let sumInboxAvailableSlots = 0;
 
     for (const acc of activeInboxes) {
       const ramp = computeEffectiveInboxDailyLimit(acc, config?.speedProfile);
       const rawRem = Math.max(0, ramp.effectiveDailyLimit - acc.sentToday);
       rawRemainingPoolQuota += rawRem;
       const pinnedPending = pendingByInboxId.get(acc.id) || 0;
-      remainingSlotsByInboxId.set(acc.id, Math.max(0, rawRem - pinnedPending));
+      const inboxRem = Math.max(0, rawRem - pinnedPending);
+      remainingSlotsByInboxId.set(acc.id, inboxRem);
+      sumInboxAvailableSlots += inboxRem;
     }
 
     const pendingTodayDraftsCount = pendingTodayDrafts.length;
-    const availableSlots = rawRemainingPoolQuota - pendingTodayDraftsCount;
+    const availableSlots = Math.max(0, sumInboxAvailableSlots - unpinnedPendingCount);
 
     if (availableSlots <= 0 && !options?.forceManualQa) {
       return {
