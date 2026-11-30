@@ -113,6 +113,16 @@ export async function processOrderSync(orderPayload: any) {
     }
   }
 
+  // SICUREZZA CRITICA DRY-RUN: finché ENABLE_GLOBAL_WRITES è false, la coda ordini verso Zucchetti
+  // è gestita dal sistema legacy (archelia-middleware). Non toccare MAI zel_shopify_order né
+  // zel_zucchetti_order_queue (evita di sovrascrivere status = 'SYNCED' o azzerare lastError).
+  if (!env.ENABLE_GLOBAL_WRITES) {
+    logger.warn(
+      `⚠️ [DRY-RUN] ENABLE_GLOBAL_WRITES=false — skip totale scritture su coda ordini e Zucchetti per ordine ${shopifyOrderIdStr} (${orderPayload.name || shortOrderId}). Gestito dal middleware legacy.`
+    );
+    return;
+  }
+
   // 1. Salvataggio preliminare dell'ordine in zelShopifyOrder per sbloccare il CustomerWorker
   const totalPrice = parseFloat(orderPayload.total_price || orderPayload.current_total_price || '0');
   await prisma.zelShopifyOrder.upsert({

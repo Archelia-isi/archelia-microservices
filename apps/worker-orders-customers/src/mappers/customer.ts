@@ -71,6 +71,16 @@ export async function processCustomerSync(customerPayload: any) {
   const shopifyId = customerPayload.id?.toString();
   if (!shopifyId) return;
 
+  // SICUREZZA CRITICA DRY-RUN: finché ENABLE_GLOBAL_WRITES è false, l'anagrafica e la coda clienti
+  // Zucchetti sono gestite dal sistema legacy (archelia-middleware). Non sovrascrivere MAI
+  // zel_shopify_customer né zel_zucchetti_customer_queue (evita conflitti formato xmlPayload e falsi SYNCED).
+  if (!env.ENABLE_GLOBAL_WRITES) {
+    logger.warn(
+      `⚠️ [DRY-RUN] ENABLE_GLOBAL_WRITES=false — skip totale scritture su coda clienti e Zucchetti per cliente Shopify ID ${shopifyId}. Gestito dal middleware legacy.`
+    );
+    return;
+  }
+
   logger.info(`📦 CustomerWorker: Avvio sincronizzazione per cliente Shopify ID ${shopifyId}`);
   
   // 1. Upsert del cliente in zelShopifyCustomer per evitare l'errore Mapper Engine
