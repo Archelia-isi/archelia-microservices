@@ -685,7 +685,8 @@ export function classifyInboundEmail(params: {
     /non siamo interessati|\bnon interessat[oi]\b|non ci interessa|non ci serve|\bcancellatemi\b|\brimuovetemi\b|\bdisiscriv|\bunsubscribe\b|\bnon inviate\b|\bstop email\b|\bgdpr\b|rimuovere il nostro indirizzo|(?:^|[\s,.;:!?'"(])no\s*,?\s*grazie\b|siamo gi[aà] coperti|abbiamo gi[aà] i nostri fornitori/i.test(
       `${subjectLower}\n${freshLower}`
     ) ||
-    /^\s*stop\s*[.!]*\s*$/i.test(fresh)
+    /^\s*stop\s*[.!]*\s*$/i.test(fresh) ||
+    /^\s*(?:(?:re|r|rif|fw|fwd|i)\s*:\s*)*stop\s*[.!]*\s*$/i.test(subjectLower)
   ) {
     return 'Opt_Out';
   }
