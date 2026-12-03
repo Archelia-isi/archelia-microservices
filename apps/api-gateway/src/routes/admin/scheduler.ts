@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { requireAdmin } from '../auth.js';
-import { log, redis } from '@archelia/core';
+import { log, redis, zucchettiListiniQueue } from '@archelia/core';
 import { prisma } from '@archelia/database';
 import { Queue } from 'bullmq';
 
@@ -15,6 +15,7 @@ const typesenseQueue = new Queue('typesense-commands', { connection: redis as an
 type JobMapping = { queue: Queue, command: string, label: string, isManualOnly?: boolean, defaultInterval?: number, defaultUnit?: string, storeType?: string, baseId?: string };
 
 const JOB_MAPPINGS: Record<string, JobMapping> = {
+  'elmark-auto-listini': { queue: zucchettiListiniQueue, command: 'AUTO_SYNC_ELMARK_PRICES', label: '⚡ Aggiornamento Automatico Prezzi Elmark → Zucchetti', defaultInterval: 1, defaultUnit: 'days' },
   'sync-mid-zuc': { queue: zucchettiQueue, command: 'IMPORT_PRODUCTS', label: '📥 Import Prodotti Zucchetti', defaultInterval: 1, defaultUnit: 'days' },
   'sync-promo': { queue: promoQueue, command: 'CLEANUP_EXPIRED_PROMOS', label: '🧹 Pulizia Promozioni', defaultInterval: 24, defaultUnit: 'hours' },
   'sync-mid-zuc-stock': { queue: zucchettiQueue, command: 'SYNC_INVENTORY', label: '📦 Sync Giacenze', defaultInterval: 30, defaultUnit: 'minutes' },
@@ -120,7 +121,7 @@ export async function adminSchedulerRoutes(app: FastifyInstance) {
     const configMap = new Map(configs.map(c => [c.jobId, c]));
 
     // Fetch all repeatable jobs to find next run times
-    const queues = [zucchettiQueue, shopifyQueue, promoQueue, typesenseQueue];
+    const queues = [zucchettiQueue, shopifyQueue, promoQueue, typesenseQueue, zucchettiListiniQueue];
     const allRepeatableJobs = (await Promise.all(queues.map(q => q.getRepeatableJobs()))).flat();
 
     const state = Object.keys(JOB_MAPPINGS)

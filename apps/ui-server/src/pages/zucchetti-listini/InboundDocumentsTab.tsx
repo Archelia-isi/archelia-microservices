@@ -99,6 +99,7 @@ export default function InboundDocumentsTab({
   const [overrideLve, setOverrideLve] = useState<string>('');
   const [overrideArc, setOverrideArc] = useState<string>('');
   const [forceDowngrade, setForceDowngrade] = useState<boolean>(false);
+  const [showAdvancedCostOpts, setShowAdvancedCostOpts] = useState<boolean>(false);
 
   const hydrateDocState = (doc: InboundSupplierDocumentItem, detectedAntiDouble = false) => {
     setActiveDoc(doc);
@@ -592,75 +593,91 @@ export default function InboundDocumentsTab({
             onFilesSelected={handleFilesSelected}
           />
 
-          {/* Opzioni Costo Base, Trasporto Pro-Quota e Margine Storico */}
-          <div className="ui-filter-toolbar">
-            <div className="ui-filter-toolbar-group">
-              <FieldBlock label="Base di Calcolo Costo">
-                <SegmentedControl
-                  value={costBasisMode}
-                  onChange={(val) => {
-                    const next = val as CostBasisMode;
-                    setCostBasisMode(next);
-                    if (activeDoc) handleApplyHeaderSettings({ costBasisMode: next });
-                  }}
-                  options={[
-                    { value: 'LAST_COST', label: 'Ultimo Costo Fattura (Consigliato)' },
-                    { value: 'WEIGHTED_AVG', label: 'Costo Medio Ponderato con PR' },
-                  ]}
-                />
-              </FieldBlock>
+          <div className="ui-row-between">
+            <span className="ui-text-muted-xs">
+              Calcolo predefinito: Ultimo Costo Fattura con regola &quot;Se il listino esistente è più alto non toccare&quot;.
+            </span>
+            <Button
+              variant="modern"
+              size="sm"
+              icon={<Sliders size={13} />}
+              onClick={() => setShowAdvancedCostOpts((v) => !v)}
+            >
+              {showAdvancedCostOpts ? 'Nascondi Opzioni Avanzate' : 'Opzioni Avanzate Costo & Trasporto'}
+            </Button>
+          </div>
 
-              <FieldBlock label="Spese Trasporto / Imballo (€)">
-                <TextInput
-                  type="number"
-                  step="0.01"
-                  value={freightCostInput}
-                  onChange={(e) => setFreightCostInput(e.target.value)}
-                  onBlur={() => {
+          {/* Opzioni Costo Base, Trasporto Pro-Quota e Margine Storico (apribili a richiesta) */}
+          {showAdvancedCostOpts && (
+            <div className="ui-filter-toolbar">
+              <div className="ui-filter-toolbar-group">
+                <FieldBlock label="Base di Calcolo Costo">
+                  <SegmentedControl
+                    value={costBasisMode}
+                    onChange={(val) => {
+                      const next = val as CostBasisMode;
+                      setCostBasisMode(next);
+                      if (activeDoc) handleApplyHeaderSettings({ costBasisMode: next });
+                    }}
+                    options={[
+                      { value: 'LAST_COST', label: 'Ultimo Costo Fattura (Consigliato)' },
+                      { value: 'WEIGHTED_AVG', label: 'Costo Medio Ponderato con PR' },
+                    ]}
+                  />
+                </FieldBlock>
+
+                <FieldBlock label="Spese Trasporto / Imballo (€)">
+                  <TextInput
+                    type="number"
+                    step="0.01"
+                    value={freightCostInput}
+                    onChange={(e) => setFreightCostInput(e.target.value)}
+                    onBlur={() => {
+                      if (activeDoc) {
+                        handleApplyHeaderSettings({
+                          freightCost: Number(freightCostInput) || 0,
+                        });
+                      }
+                    }}
+                  />
+                </FieldBlock>
+              </div>
+
+              <div className="ui-row-wrap">
+                <Switch
+                  checked={allocateFreightProRata}
+                  onChange={(checked) => {
+                    setAllocateFreightProRata(checked);
                     if (activeDoc) {
-                      handleApplyHeaderSettings({
-                        freightCost: Number(freightCostInput) || 0,
-                      });
+                      handleApplyHeaderSettings({ allocateFreightProRata: checked });
                     }
                   }}
+                  label="Ripartisci trasporto pro-quota"
                 />
-              </FieldBlock>
+                <Switch
+                  checked={preserveHistoricalMargin}
+                  onChange={(checked) => {
+                    setPreserveHistoricalMargin(checked);
+                    if (activeDoc) {
+                      handleApplyHeaderSettings({ preserveHistoricalMargin: checked });
+                    }
+                  }}
+                  label="Mantieni margine storico proporzionale"
+                />
+                {activeDoc && (
+                  <Button
+                    variant="modern"
+                    size="sm"
+                    icon={<Sliders size={14} />}
+                    disabled={savingSettings}
+                    onClick={() => handleApplyHeaderSettings()}
+                  >
+                    {savingSettings ? 'Ricalcolo...' : 'Ricalcola Documento'}
+                  </Button>
+                )}
+              </div>
             </div>
-
-            <div className="ui-row-wrap">
-              <Switch
-                checked={allocateFreightProRata}
-                onChange={(checked) => {
-                  setAllocateFreightProRata(checked);
-                  if (activeDoc) {
-                    handleApplyHeaderSettings({ allocateFreightProRata: checked });
-                  }
-                }}
-                label="Ripartisci trasporto pro-quota"
-              />
-              <Switch
-                checked={preserveHistoricalMargin}
-                onChange={(checked) => {
-                  setPreserveHistoricalMargin(checked);
-                  if (activeDoc) {
-                    handleApplyHeaderSettings({ preserveHistoricalMargin: checked });
-                  }
-                }}
-                label="Mantieni margine storico proporzionale"
-              />
-              {activeDoc && (
-                <Button
-                  variant="modern"
-                  size="sm"
-                  icon={<Sliders size={14} />}
-                  disabled={savingSettings}
-                  onClick={() => handleApplyHeaderSettings()}
-                >
-                  {savingSettings ? 'Ricalcolo...' : 'Ricalcola Documento'}
-                </Button>
-              )}
-            </div>
-          </div>
+          )}
         </div>
       </AppSection>
 

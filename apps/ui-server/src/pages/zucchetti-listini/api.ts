@@ -294,6 +294,49 @@ export const zucchettiListiniApi = {
     }),
 
   getHistory: () => requestJson<HistoryResponse>(`${BASE_PATH}/history`),
+
+  getElmarkAutopilot: () =>
+    requestJson<{
+      enabled: boolean;
+      intervalValue: number;
+      intervalUnit: 'hours' | 'days';
+      startTime: string;
+      nextRun: number | null;
+      cronExpression: string | null;
+      lastRunAt: string | null;
+      lastRunMessage: string | null;
+      dryRunMode: boolean;
+    }>(`${BASE_PATH}/elmark/autopilot`),
+
+  saveElmarkAutopilot: (payload: {
+    enabled: boolean;
+    intervalValue: number;
+    intervalUnit: 'hours' | 'days';
+    startTime: string;
+  }) =>
+    requestJson<{
+      success: boolean;
+      enabled: boolean;
+      intervalValue: number;
+      intervalUnit: 'hours' | 'days';
+      startTime: string;
+      cronExpression: string | null;
+      dryRunMode: boolean;
+    }>(`${BASE_PATH}/elmark/autopilot`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  runElmarkNow: () =>
+    requestJson<{
+      success: boolean;
+      jobId: string;
+      dryRunMode: boolean;
+      message: string;
+    }>(`${BASE_PATH}/elmark/run-now`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };
 
 export function extractActionString(

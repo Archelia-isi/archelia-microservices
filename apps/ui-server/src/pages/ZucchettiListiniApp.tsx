@@ -1,14 +1,13 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  Layers,
+  Zap,
   UploadCloud,
+  Layers,
   Search,
   History,
   RefreshCcw,
   Tags,
-  RotateCcw,
   Terminal,
-  Settings2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import AppSplashScreen from '../components/os/AppSplashScreen';
@@ -16,7 +15,7 @@ import StickyHeader from '../components/ui/StickyHeader';
 import Tabs from '../components/ui/Tabs';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
-import DropdownMenu from '../components/ui/DropdownMenu';
+import SegmentedControl from '../components/ui/SegmentedControl';
 import AppShell, { AppToolbar } from '../components/ui/AppShell';
 import { useWindowStore } from '../store/useWindowStore';
 import { canWriteApp } from '../utils/permissions';
@@ -27,19 +26,21 @@ import type {
   RegistryResponse,
   InboundSupplierDocumentItem,
 } from './zucchetti-listini/types';
-import RegistryAndSimulatorTab from './zucchetti-listini/RegistryAndSimulatorTab';
+import ElmarkAutopilotTab from './zucchetti-listini/ElmarkAutopilotTab';
+import MarkupRegistryCleanTab from './zucchetti-listini/MarkupRegistryCleanTab';
 import InboundDocumentsTab from './zucchetti-listini/InboundDocumentsTab';
 import CatalogExplorerTab from './zucchetti-listini/CatalogExplorerTab';
 import HistoryAndAuditTab from './zucchetti-listini/HistoryAndAuditTab';
 
-export type ZucchettiListiniTabId = 'registry' | 'documents' | 'catalog' | 'history';
+export type ZucchettiListiniTabId = 'elmark' | 'documents' | 'registry' | 'catalog';
 
 export default function ZucchettiListiniApp() {
   const canWrite = canWriteApp('zucchetti_listini');
   const openWindow = useWindowStore((s) => s.openWindow);
 
   const [isAppReady, setIsAppReady] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<ZucchettiListiniTabId>('registry');
+  const [activeTab, setActiveTab] = useState<ZucchettiListiniTabId>('elmark');
+  const [catalogSubView, setCatalogSubView] = useState<string>('SEARCH');
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -62,7 +63,7 @@ export default function ZucchettiListiniApp() {
       toast.error(err.message || 'Errore caricamento Listini & Carichi Zucchetti');
     } finally {
       if (showSpinner) setRefreshing(false);
-      setTimeout(() => setIsAppReady(true), 320);
+      setTimeout(() => setIsAppReady(true), 280);
     }
   }, []);
 
@@ -91,9 +92,9 @@ export default function ZucchettiListiniApp() {
                   onChange={(id) => setActiveTab(String(id) as ZucchettiListiniTabId)}
                   tabs={[
                     {
-                      id: 'registry',
-                      label: 'Registro Ricarichi & Fornitori',
-                      icon: <Layers size={14} />,
+                      id: 'elmark',
+                      label: 'Elmark Automatico',
+                      icon: <Zap size={14} />,
                     },
                     {
                       id: 'documents',
@@ -104,14 +105,14 @@ export default function ZucchettiListiniApp() {
                       icon: <UploadCloud size={14} />,
                     },
                     {
-                      id: 'catalog',
-                      label: 'Esplora & Modifica Listini',
-                      icon: <Search size={14} />,
+                      id: 'registry',
+                      label: 'Registro Ricarichi',
+                      icon: <Layers size={14} />,
                     },
                     {
-                      id: 'history',
-                      label: 'Storico, Audit & Coda ERP',
-                      icon: <History size={14} />,
+                      id: 'catalog',
+                      label: 'Cerca Articolo & Storico',
+                      icon: <Search size={14} />,
                     },
                   ]}
                 />
@@ -119,64 +120,17 @@ export default function ZucchettiListiniApp() {
               actions={
                 <>
                   <Badge variant={isDryRun ? 'warning' : 'success'} size="sm">
-                    {isDryRun ? 'DRY-RUN ATTIVO (v2-dev)' : 'LIVE ERP ZUCCHETTI'}
+                    {isDryRun ? 'Modalità Test (Dry-Run)' : 'Scrittura Zucchetti Attiva'}
                   </Badge>
 
-                  <DropdownMenu
-                    label="Strumenti ERP"
-                    icon={<Settings2 size={15} />}
-                    items={[
-                      {
-                        id: 'upload-quick',
-                        label: 'Nuovo Carico DDT / Fattura SDI',
-                        icon: <UploadCloud size={14} />,
-                        variant: 'primary',
-                        onClick: () => setActiveTab('documents'),
-                      },
-                      {
-                        id: 'reseed-rules',
-                        label: 'Ripristina Regole Ufficiali Ricarichi',
-                        icon: <RotateCcw size={14} />,
-                        disabled: !canWrite,
-                        onClick: async () => {
-                          try {
-                            await zucchettiListiniApi.reseedRegistry();
-                            toast.success('Matrice ufficiale ricarichi ripristinata');
-                            await loadCoreData(true);
-                          } catch (err: any) {
-                            toast.error(err.message || 'Errore ripristino regole');
-                          }
-                        },
-                      },
-                      {
-                        id: 'sync-arcodric',
-                        label: 'Allinea ARCODRIC su Zucchetti',
-                        icon: <Tags size={14} />,
-                        disabled: !canWrite,
-                        onClick: async () => {
-                          try {
-                            const res = await zucchettiListiniApi.syncRegistryArcodric({
-                              targetSandbox: true,
-                            });
-                            toast.success(
-                              `Job allineamento ARCODRIC accodato (${
-                                res.dryRunMode ? 'Dry-Run' : 'LIVE'
-                              })`
-                            );
-                          } catch (err: any) {
-                            toast.error(err.message || 'Errore sync ARCODRIC');
-                          }
-                        },
-                      },
-                      {
-                        id: 'open-logs',
-                        label: 'Apri System Logs Worker',
-                        icon: <Terminal size={14} />,
-                        dividerBefore: true,
-                        onClick: () => openWindow('logs'),
-                      },
-                    ]}
-                  />
+                  <Button
+                    variant="modern"
+                    size="sm"
+                    icon={<Terminal size={14} />}
+                    onClick={() => openWindow('logs')}
+                  >
+                    Logs
+                  </Button>
 
                   <Button
                     variant="modern"
@@ -193,12 +147,10 @@ export default function ZucchettiListiniApp() {
           </StickyHeader>
         }
       >
-        {activeTab === 'registry' && (
-          <RegistryAndSimulatorTab
+        {activeTab === 'elmark' && (
+          <ElmarkAutopilotTab
             canWrite={canWrite}
-            overview={overview}
-            registry={registry}
-            onRefreshAll={() => loadCoreData(false)}
+            onJumpToRegistry={() => setActiveTab('registry')}
           />
         )}
 
@@ -210,14 +162,42 @@ export default function ZucchettiListiniApp() {
           />
         )}
 
-        {activeTab === 'catalog' && (
-          <CatalogExplorerTab
+        {activeTab === 'registry' && (
+          <MarkupRegistryCleanTab
             canWrite={canWrite}
+            registry={registry}
             onRefreshAll={() => loadCoreData(false)}
           />
         )}
 
-        {activeTab === 'history' && <HistoryAndAuditTab />}
+        {activeTab === 'catalog' && (
+          <div className="ui-stack-lg">
+            <div className="ui-row-between">
+              <SegmentedControl
+                value={catalogSubView}
+                onChange={setCatalogSubView}
+                options={[
+                  {
+                    value: 'SEARCH',
+                    label: 'Cerca / Modifica Singolo Articolo',
+                    icon: <Search size={14} />,
+                  },
+                  {
+                    value: 'HISTORY',
+                    label: 'Storico Aggiornamenti & Bolle',
+                    icon: <History size={14} />,
+                  },
+                ]}
+              />
+            </div>
+
+            {catalogSubView === 'SEARCH' ? (
+              <CatalogExplorerTab canWrite={canWrite} onRefreshAll={() => loadCoreData(false)} />
+            ) : (
+              <HistoryAndAuditTab />
+            )}
+          </div>
+        )}
       </AppShell>
     </>
   );

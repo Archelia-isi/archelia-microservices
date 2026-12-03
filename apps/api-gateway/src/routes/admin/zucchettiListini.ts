@@ -3529,6 +3529,163 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
       return reply.status(500).send({ error: error?.message || 'Errore caricamento storico e coda ERP' });
     }
   });
+
+  // ==========================================================================
+  // 14. AUTOPILOT PREZZI ELMARK (ON/OFF + FREQUENZA + AVVIO IMMEDIATO)
+  // ==========================================================================
+  const ELMARK_AUTOPILOT_JOB_ID = 'elmark-auto-listini';
+  const ELMARK_AUTOPILOT_COMMAND = 'AUTO_SYNC_ELMARK_PRICES';
+
+  function buildElmarkCron(intervalValue: number, intervalUnit: string, startTime?: string | null): string {
+    let hour = '3';
+    let minute = '0';
+    if (startTime && /^\d{1,2}:\d{2}$/.test(startTime.trim())) {
+      const [h, m] = startTime.trim().split(':');
+      hour = String(Math.min(23, Math.max(0, parseInt(h, 10) || 0)));
+      minute = String(Math.min(59, Math.max(0, parseInt(m, 10) || 0)));
+    }
+    const val = Math.max(1, Math.round(intervalValue || 1));
+    if (intervalUnit === 'hours') {
+      return `${minute} */${val} * * *`;
+    }
+    return `${minute} ${hour} */${val} * *`;
+  }
+
+  fastify.get('/api/admin/zucchetti-listini/elmark/autopilot', { preHandler: [authenticate] }, async (_request, reply) => {
+    try {
+      const [cfg, lastLog] = await Promise.all([
+        prisma.schedulerConfig.findUnique({ where: { jobId: ELMARK_AUTOPILOT_JOB_ID } }),
+        prisma.logEntry
+          .findFirst({
+            where: {
+              category: 'worker-zucchetti-listini',
+              OR: [
+                { message: { contains: 'Autopilot Elmark', mode: 'insensitive' } },
+                { message: { contains: 'SYNC_PRICES_BATCH', mode: 'insensitive' } },
+                { message: { contains: 'ELMARK', mode: 'insensitive' } },
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+          .catch(() => null),
+      ]);
+
+      let nextRun: number | null = null;
+      let cronExpression: string | null = null;
+      try {
+        const repeatables = await Promise.race([
+          zucchettiListiniQueue.getRepeatableJobs(),
+          new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 1500)),
+        ]);
+        const match = repeatables.find((r) => r.name === ELMARK_AUTOPILOT_COMMAND);
+        if (match) {
+          nextRun = match.next ?? null;
+          cronExpression = match.pattern ?? null;
+        }
+      } catch {
+        // ignore redis timeout
+      }
+
+      return reply.status(200).send({
+        enabled: cfg?.enabled ?? false,
+        intervalValue: cfg?.intervalValue ?? 1,
+        intervalUnit: (cfg?.intervalUnit as 'hours' | 'days') || 'days',
+        startTime: cfg?.startTime || '03:00',
+        nextRun,
+        cronExpression,
+        lastRunAt: lastLog?.createdAt || cfg?.updatedAt || null,
+        lastRunMessage: lastLog?.message || null,
+        dryRunMode: isDryRunMode(),
+      });
+    } catch (error: any) {
+      return reply.status(500).send({ error: error?.message || 'Errore lettura stato Autopilot Elmark' });
+    }
+  });
+
+  fastify.put('/api/admin/zucchetti-listini/elmark/autopilot', { preHandler: [authenticate] }, async (request, reply) => {
+    try {
+      const body = (request.body as Record<string, any>) || {};
+      const enabled = parseBooleanParam(body.enabled, false);
+      const intervalUnit = body.intervalUnit === 'hours' ? 'hours' : 'days';
+      const intervalValue = Math.max(1, Math.min(30, Math.round(parseNumberParam(body.intervalValue, 1))));
+      const startTime =
+        typeof body.startTime === 'string' && /^\d{1,2}:\d{2}$/.test(body.startTime.trim())
+          ? body.startTime.trim()
+          : '03:00';
+
+      const saved = await prisma.schedulerConfig.upsert({
+        where: { jobId: ELMARK_AUTOPILOT_JOB_ID },
+        update: { enabled, intervalValue, intervalUnit, startTime },
+        create: { jobId: ELMARK_AUTOPILOT_JOB_ID, enabled, intervalValue, intervalUnit, startTime },
+      });
+
+      let cronExpression: string | null = null;
+      try {
+        const repeatables = await zucchettiListiniQueue.getRepeatableJobs();
+        for (const rj of repeatables) {
+          if (rj.name === ELMARK_AUTOPILOT_COMMAND) {
+            await zucchettiListiniQueue.removeRepeatableByKey(rj.key);
+          }
+        }
+        if (enabled) {
+          cronExpression = buildElmarkCron(intervalValue, intervalUnit, startTime);
+          await zucchettiListiniQueue.add(
+            ELMARK_AUTOPILOT_COMMAND,
+            {
+              action: ELMARK_AUTOPILOT_COMMAND,
+              triggeredBy: getCallerUsername(request),
+              source: 'elmark-autopilot',
+            },
+            {
+              repeat: { pattern: cronExpression },
+              jobId: `${ELMARK_AUTOPILOT_COMMAND}_${ELMARK_AUTOPILOT_JOB_ID}`,
+            }
+          );
+        }
+      } catch (qErr: any) {
+        log.warn(`Avviso scheduling Redis Autopilot Elmark: ${qErr?.message}`, { module: LOG_MODULE });
+      }
+
+      log.info(
+        `[Autopilot Prezzi Elmark] ${enabled ? 'ATTIVATO' : 'DISATTIVATO'} da ${getCallerUsername(request)} (${intervalValue} ${intervalUnit} @ ${startTime})`,
+        { module: LOG_MODULE }
+      );
+
+      return reply.status(200).send({
+        success: true,
+        enabled: saved.enabled,
+        intervalValue: saved.intervalValue,
+        intervalUnit: saved.intervalUnit,
+        startTime: saved.startTime || '03:00',
+        cronExpression,
+        dryRunMode: isDryRunMode(),
+      });
+    } catch (error: any) {
+      return reply.status(500).send({ error: error?.message || 'Errore salvataggio Autopilot Elmark' });
+    }
+  });
+
+  fastify.post('/api/admin/zucchetti-listini/elmark/run-now', { preHandler: [authenticate] }, async (request, reply) => {
+    try {
+      const caller = getCallerUsername(request);
+      const job = await zucchettiListiniQueue.add('AUTO_SYNC_ELMARK_PRICES', {
+        action: 'AUTO_SYNC_ELMARK_PRICES',
+        triggeredBy: caller,
+        sourceLabel: 'ELMARK_MANUAL_TRIGGER',
+      });
+
+      return reply.status(200).send({
+        success: true,
+        jobId: String(job.id),
+        dryRunMode: isDryRunMode(),
+        message: isDryRunMode()
+          ? 'Aggiornamento prezzi Elmark messo in coda (Modalità Dry-Run protetta: nessuna modifica inviata a Zucchetti).'
+          : 'Aggiornamento prezzi Elmark avviato in coda verso Zucchetti.',
+      });
+    } catch (error: any) {
+      return reply.status(500).send({ error: error?.message || 'Errore avvio aggiornamento Elmark' });
+    }
+  });
 }
 
 // ============================================================================

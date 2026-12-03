@@ -82,6 +82,50 @@ export const zucchettiListiniWorker = new Worker(
           job as Job<ZucchettiSimulateElmarkDiffPayload>
         );
 
+      case 'AUTO_SYNC_ELMARK_PRICES': {
+        const diffRes = await processSimulateElmarkDiffJob({
+          ...job,
+          data: { limit: 5000, triggeredBy: 'elmark-autopilot' },
+        } as Job<ZucchettiSimulateElmarkDiffPayload>);
+
+        const safeUpgradeRows = (diffRes.rows || []).filter((r: any) => {
+          const b2bAction = r?.priceActions?.B2B?.action || r?.primaryAction;
+          return (
+            !r.isLocked &&
+            (b2bAction === 'UPDATE' || b2bAction === 'INSERT') &&
+            !(r.anomalies || []).includes('QUARANTINE_JUMP') &&
+            !(r.anomalies || []).includes('BLOCKED_UNDERCOST') &&
+            !(r.anomalies || []).includes('ANOMALY_MATASSA_MULTIPLIER')
+          );
+        });
+
+        if (safeUpgradeRows.length === 0) {
+          workerLog.info(
+            `[Autopilot Elmark] Nessun articolo richiede rialzo automatico (${diffRes.skipHigherExistingCount} già più alti non toccati, ${diffRes.quarantineCount} in quarantena).`,
+            { persistToDb: true }
+          );
+          return {
+            autoSyncedCount: 0,
+            skipHigherExistingCount: diffRes.skipHigherExistingCount,
+            quarantineCount: diffRes.quarantineCount,
+          };
+        }
+
+        return processSyncPricesBatchJob({
+          ...job,
+          data: {
+            items: safeUpgradeRows.map((r: any) => ({
+              sku: r.sku,
+              netCost: r.effectiveCost,
+              syncArcodric: true,
+            })),
+            approveQuarantine: false,
+            triggeredBy: 'elmark-autopilot',
+            sourceLabel: 'ELMARK_AUTOPILOT_CRON',
+          },
+        } as Job<ZucchettiSyncPricesBatchPayload>);
+      }
+
       case ZUCCHETTI_LISTINI_JOBS.SYNC_REGISTRY_ARCODRIC:
         return processSyncRegistryArcodricJob(
           job as Job<ZucchettiSyncRegistryArcodricPayload>
