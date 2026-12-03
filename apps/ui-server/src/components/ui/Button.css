@@ -19,6 +19,20 @@
   border-radius: 999px;
 }
 
+.ui-btn-sm.ui-btn-icon-only {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.ui-btn-md.ui-btn-icon-only {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--radius-md);
+}
+
 .ui-btn-md {
   padding: 10px 20px;
   font-size: 14px;
@@ -34,10 +48,13 @@
 /* Variants */
 .ui-btn-modern {
   background: var(--color-surface-solid);
-  color: var(--color-text); border: 1px solid var(--color-border-light);
+  color: var(--color-text-main);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-sm);
 }
 .ui-btn-modern:hover {
-  background: var(--color-surface-solid); border-color: var(--color-border-dark);
+  background: var(--color-hover-light);
+  border-color: var(--color-border-dark);
 }
 .ui-btn-modern:active {
   transform: scale(0.97);

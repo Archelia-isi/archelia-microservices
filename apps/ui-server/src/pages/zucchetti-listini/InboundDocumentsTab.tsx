@@ -358,7 +358,7 @@ export default function InboundDocumentsTab({
               }
             />
             <Button
-              variant="secondary"
+              variant="modern"
               size="sm"
               icon={<Link2 size={13} />}
               disabled={!canWrite}
@@ -500,7 +500,7 @@ export default function InboundDocumentsTab({
           <div className="ui-stack-sm" style={{ alignItems: 'flex-end' }}>
             <PriceActionBadge action={mainAct} compact />
             <Button
-              variant="secondary"
+              variant="modern"
               size="sm"
               icon={<Edit3 size={12} />}
               disabled={!canWrite || accountingMode === 'ONLY_STOCK_PR'}
@@ -650,7 +650,7 @@ export default function InboundDocumentsTab({
               />
               {activeDoc && (
                 <Button
-                  variant="secondary"
+                  variant="modern"
                   size="sm"
                   icon={<Sliders size={14} />}
                   disabled={savingSettings}
@@ -889,7 +889,7 @@ export default function InboundDocumentsTab({
         size="md"
         footer={
           <div className="ui-row-wrap" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="secondary" onClick={() => setOverrideRow(null)}>
+            <Button variant="modern" onClick={() => setOverrideRow(null)}>
               Annulla
             </Button>
             <Button variant="primary" onClick={handleSaveManualOverride}>

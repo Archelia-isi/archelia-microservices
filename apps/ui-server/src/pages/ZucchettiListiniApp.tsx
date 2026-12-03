@@ -77,7 +77,7 @@ export default function ZucchettiListiniApp() {
       <AppSplashScreen
         isLoading={!isAppReady}
         appName="Listini & Carichi"
-        icon={<Tags size={56} />}
+        icon={<Tags size={52} color="var(--color-primary)" />}
       />
 
       <AppShell
@@ -179,7 +179,7 @@ export default function ZucchettiListiniApp() {
                   />
 
                   <Button
-                    variant="secondary"
+                    variant="modern"
                     size="sm"
                     icon={<RefreshCcw size={14} />}
                     disabled={refreshing}

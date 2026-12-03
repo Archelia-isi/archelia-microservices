@@ -3,17 +3,11 @@
    Uses exclusively Design Tokens from src/index.css
    ========================================================================== */
 
-/* Enable true Desktop Glassmorphism (AGENTS.md Section 4) for apps using AppShell,
+/* Keep WindowComponent's solid frame intact so Desktop icons/widgets never bleed through
+   (nested backdrop-filter inside react-rnd transform breaks parent blur in WebKit/Chrome),
    while preserving AppSplashScreen invisibility during initial load */
-.os-window:not(:has(.os-app-splash-active)):not(:has(.eq-splash-active)):has(.ui-app-shell) .window-inner {
-  background: var(--color-app-bg);
-  backdrop-filter: var(--glass-app-blur) saturate(180%);
-  -webkit-backdrop-filter: var(--glass-app-blur) saturate(180%);
-  border: 1px solid var(--color-border-glass);
-}
-
 .os-window:not(:has(.os-app-splash-active)):not(:has(.eq-splash-active)):has(.ui-app-shell) .window-content {
-  background: transparent;
+  background: var(--color-bg);
   padding: 0;
   overflow: hidden;
   display: flex;
@@ -26,7 +20,7 @@
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: transparent;
+  background: var(--color-bg);
   color: var(--color-text-main);
   transition: opacity var(--transition-normal);
 }
@@ -43,10 +37,10 @@
 
 /* StickyHeader inner clean toolbar (zero GlassPanel wrapper, zero redundant h1/h2) */
 .ui-app-shell .ui-sticky-header {
-  border-bottom: 1px solid var(--color-border-glass);
-  background: var(--color-app-bg) !important;
-  backdrop-filter: var(--glass-app-blur) saturate(180%);
-  -webkit-backdrop-filter: var(--glass-app-blur) saturate(180%);
+  border-bottom: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-surface-solid) 92%, transparent) !important;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
 }
 
 .ui-app-toolbar {

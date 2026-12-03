@@ -510,7 +510,7 @@ export default function CatalogExplorerTab({
                 </span>
                 <div className="ui-row-wrap">
                   <Button
-                    variant="secondary"
+                    variant="modern"
                     size="sm"
                     icon={<ChevronLeft size={14} />}
                     disabled={offset === 0 || loading}
@@ -523,7 +523,7 @@ export default function CatalogExplorerTab({
                     Precedente
                   </Button>
                   <Button
-                    variant="secondary"
+                    variant="modern"
                     size="sm"
                     rightIcon={<ChevronRight size={14} />}
                     disabled={offset + PAGE_SIZE >= total || loading}
@@ -550,7 +550,7 @@ export default function CatalogExplorerTab({
         size="lg"
         footer={
           <div className="ui-row-wrap" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="secondary" onClick={() => setEditingItem(null)}>
+            <Button variant="modern" onClick={() => setEditingItem(null)}>
               Annulla
             </Button>
             <Button
@@ -622,7 +622,7 @@ export default function CatalogExplorerTab({
             subtitle="Genera blocchi multipli <ADHOC_PREZZI_00001> con soglie quantità crescenti (es. 50 pz, 100 pz)."
             actions={
               <Button
-                variant="secondary"
+                variant="modern"
                 size="sm"
                 icon={<Plus size={13} />}
                 onClick={() =>

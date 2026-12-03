@@ -19,6 +19,10 @@
 
   --color-text-main: #0f172a; /* Grigio/blu scuro per alto contrasto */
   --color-text-muted: #64748b; /* Grigio secondario */
+  --color-text: var(--color-text-main);
+  --color-text-primary: var(--color-text-main);
+  --color-text-secondary: var(--color-text-muted);
+  --color-glass: var(--color-surface-solid);
   
   --color-border: rgba(226, 232, 240, 0.8);
   --color-border-glass: rgba(255, 255, 255, 0.5);
@@ -77,6 +81,10 @@ body.dark-theme {
   
   --color-text-main: #f8fafc;
   --color-text-muted: #94a3b8;
+  --color-text: var(--color-text-main);
+  --color-text-primary: var(--color-text-main);
+  --color-text-secondary: var(--color-text-muted);
+  --color-glass: var(--color-surface-solid);
   
   --color-border: rgba(255, 255, 255, 0.1);
   --color-border-glass: rgba(255, 255, 255, 0.15);

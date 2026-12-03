@@ -62,7 +62,7 @@ export function AppSection({
   badge,
   actions,
   padding = 'md',
-  variant = 'light',
+  variant = 'solid',
   children,
   className = '',
 }: AppSectionProps) {

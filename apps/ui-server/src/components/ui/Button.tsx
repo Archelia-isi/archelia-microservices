@@ -18,9 +18,10 @@ export default function Button({
   className = '', 
   ...props 
 }: ButtonProps) {
+  const isIconOnly = Boolean(icon) && !children && !rightIcon;
   return (
     <button 
-      className={`ui-btn ui-btn-${variant} ui-btn-${size} ${className}`} 
+      className={`ui-btn ui-btn-${variant} ui-btn-${size} ${isIconOnly ? 'ui-btn-icon-only' : ''} ${className}`} 
       {...props}
     >
       {icon && <span className="ui-btn-icon">{icon}</span>}

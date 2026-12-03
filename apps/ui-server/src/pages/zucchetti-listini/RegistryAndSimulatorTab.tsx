@@ -455,7 +455,7 @@ export default function RegistryAndSimulatorTab({
       render: (rule) => (
         <div className="ui-row-wrap" style={{ justifyContent: 'flex-end' }}>
           <Button
-            variant="secondary"
+            variant="modern"
             size="sm"
             icon={<Edit2 size={13} />}
             disabled={!canWrite}
@@ -615,7 +615,7 @@ export default function RegistryAndSimulatorTab({
         />
         <StatCard
           title="Modalità Scrittura ERP"
-          value={isDryRun ? 'DRY-RUN ATTIVO' : 'LIVE ERP'}
+          value={isDryRun ? 'Dry-Run' : 'Live ERP'}
           icon={<ShieldCheck size={20} />}
         />
         <StatCard
@@ -641,7 +641,7 @@ export default function RegistryAndSimulatorTab({
                 return (
                   <Button
                     key={`${label}-${i}`}
-                    variant="secondary"
+                    variant="modern"
                     size="sm"
                     onClick={() =>
                       openNewRuleModal({
@@ -675,7 +675,7 @@ export default function RegistryAndSimulatorTab({
         actions={
           <>
             <Button
-              variant="secondary"
+              variant="modern"
               size="sm"
               icon={<Lock size={14} />}
               onClick={() => setLockModalOpen(true)}
@@ -683,7 +683,7 @@ export default function RegistryAndSimulatorTab({
               Price Lock SKU ({locks.length})
             </Button>
             <Button
-              variant="secondary"
+              variant="modern"
               size="sm"
               icon={<RotateCcw size={14} />}
               disabled={!canWrite || reseeding}
@@ -911,7 +911,7 @@ export default function RegistryAndSimulatorTab({
         size="lg"
         footer={
           <div className="ui-row-wrap" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="secondary" onClick={() => setRuleModalOpen(false)}>
+            <Button variant="modern" onClick={() => setRuleModalOpen(false)}>
               Annulla
             </Button>
             <Button variant="primary" disabled={savingRule} onClick={handleSaveRule}>

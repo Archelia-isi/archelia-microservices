@@ -119,7 +119,7 @@ export default function HistoryAndAuditTab() {
       stickyRight: true,
       render: (d) => (
         <Button
-          variant="secondary"
+          variant="modern"
           size="sm"
           icon={<Code2 size={13} />}
           onClick={() =>
@@ -155,7 +155,7 @@ export default function HistoryAndAuditTab() {
         }
         actions={
           <Button
-            variant="secondary"
+            variant="modern"
             size="sm"
             icon={<RefreshCcw size={14} />}
             disabled={loading}
@@ -197,7 +197,7 @@ export default function HistoryAndAuditTab() {
         actions={
           xmlLogs.length > 0 ? (
             <Button
-              variant="secondary"
+              variant="modern"
               size="sm"
               icon={<Code2 size={14} />}
               onClick={() => {
@@ -310,7 +310,7 @@ export default function HistoryAndAuditTab() {
         size="xl"
         footer={
           <div className="ui-row-wrap" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="secondary" onClick={() => setXmlModalItem(null)}>
+            <Button variant="modern" onClick={() => setXmlModalItem(null)}>
               Chiudi
             </Button>
           </div>
