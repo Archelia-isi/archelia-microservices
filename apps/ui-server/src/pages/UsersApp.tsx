@@ -51,7 +51,8 @@ const APPS_LIST = [
   { id: 'b2b_users', name: 'Clienti B2B', processes: [{id: 'view', label: 'Visualizza'}, {id: 'edit', label: 'Modifica'}] },
   { id: 'ai_sdr_b2b', name: 'AI SDR & Lead B2B', processes: [{id: 'view', label: 'Visualizza'}, {id: 'manage_campaigns', label: 'Gestisci Campagne'}, {id: 'edit_config', label: 'Configura Offerta'}] },
   { id: 'b2b_discounts', name: 'Sconti B2B', processes: [{id: 'view', label: 'Visualizza'}, {id: 'edit_rules', label: 'Gestisci Regole'}] },
-  { id: 'b2b_catalog_builder', name: 'Catalog Builder B2B', processes: [{id: 'view', label: 'Visualizza'}, {id: 'export_pdf', label: 'Esporta PDF'}] }
+  { id: 'b2b_catalog_builder', name: 'Catalog Builder B2B', processes: [{id: 'view', label: 'Visualizza'}, {id: 'export_pdf', label: 'Esporta PDF'}] },
+  { id: 'zucchetti_listini', name: 'Listini & Carichi Zucchetti', processes: [{id: 'view', label: 'Visualizza'}, {id: 'write', label: 'Modifica Regole & Carichi'}] }
 ];
 
 export default function UsersApp() {

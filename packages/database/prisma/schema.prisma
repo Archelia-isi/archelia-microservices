@@ -1307,3 +1307,138 @@ model Note {
   @@index([updatedAt])
   @@map("notes")
 }
+
+// === LISTINI & CARICHI ZUCCHETTI + REGISTRO DEI RICARICHI ===
+
+/// Regola master del Registro dei Ricarichi di Archelia OS
+model ZucchettiPriceListRule {
+  id                 String   @id @default(cuid())
+  name               String
+  /// "EXACT_PATH" | "CATEGORY_CODE" | "GROUP_FAMILY" | "GROUP" | "GLOBAL_DEFAULT"
+  scopeType          String
+  groupCode          String?
+  familyCode         String?
+  categoryCode       String?
+  brandCode          String?
+  supplierCode       String?
+  zucchettiClassCode String?
+  kB2b               Float    @default(3.0)
+  kLve               Float    @default(3.0)
+  kArc               Float?
+  kSrap              Float    @default(1.5)
+  kVaelk             Float    @default(3.5)
+  kIsi               Float    @default(1.2)
+  kNous              Float    @default(3.3)
+  kLispr             Float    @default(5.0)
+  minNetMarginB2b    Float    @default(0.10)
+  priority           Int      @default(100)
+  isActive           Boolean  @default(true)
+  notes              String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([scopeType, isActive])
+  @@index([groupCode, familyCode, categoryCode])
+  @@index([categoryCode])
+  @@map("zucchetti_price_list_rules")
+}
+
+/// Blocco manuale prezzi per singolo SKU (articoli civetta / accordi dedicati)
+model ZucchettiSkuPriceLock {
+  id          String   @id @default(cuid())
+  sku         String   @unique
+  lockedLists String[]
+  reason      String?
+  lockedBy    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("zucchetti_sku_price_locks")
+}
+
+/// Memoria storica permanente abbinamento codici fornitore -> SKU Zucchetti e multiplo confezione
+model SupplierProductMap {
+  id              String   @id @default(cuid())
+  supplierVat     String
+  supplierName    String?
+  supplierSku     String
+  zucchettiSku    String
+  packMultiplier  Float    @default(1.0)
+  supplierUnit    String?
+  zucchettiUnit   String?
+  lastNetUnitCost Float?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([supplierVat, supplierSku])
+  @@index([zucchettiSku])
+  @@map("supplier_product_maps")
+}
+
+/// Documento passivo fornitore (Bolla DDT / Fattura SDI XML / PDF / Foto)
+model InboundSupplierDocument {
+  id                       String                       @id @default(cuid())
+  sourceType               String
+  docType                  String
+  accountingMode           String
+  supplierVat              String
+  supplierName             String
+  docNumber                String
+  docDate                  DateTime
+  referencedDdtNumbers     String[]
+  matchedDdtDocIds         String[]
+  freightCost              Float                        @default(0)
+  allocateFreightProRata   Boolean                      @default(false)
+  costBasisMode            String                       @default("LAST_COST")
+  preserveHistoricalMargin Boolean                      @default(false)
+  status                   String                       @default("DRAFT")
+  erpSerialNumber          String?
+  erpXmlLog                String?
+  rawFileName              String?
+  totalNetAmount           Float                        @default(0)
+  createdBy                String?
+  createdAt                DateTime                     @default(now())
+  updatedAt                DateTime                     @updatedAt
+  rows                     InboundSupplierDocumentRow[]
+
+  @@index([supplierVat, docNumber])
+  @@index([status])
+  @@map("inbound_supplier_documents")
+}
+
+/// Singola riga riconciliata e simulata di un documento fornitore
+model InboundSupplierDocumentRow {
+  id                       String                  @id @default(cuid())
+  documentId               String
+  document                 InboundSupplierDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  lineNumber               Int
+  supplierSku              String
+  description              String
+  zucchettiSku             String?
+  matchConfidence          Float                   @default(0)
+  quantityRaw              Float
+  unitRaw                  String?
+  packMultiplier           Float                   @default(1.0)
+  quantityNormalized       Float
+  unitPriceGross           Float
+  discountsJson            Json?
+  netUnitCost              Float
+  allocatedFreightUnit     Float                   @default(0)
+  effectiveUnitCost        Float
+  referencedDdtNumber      String?
+  existingPricesJson       Json?
+  calculatedPricesJson     Json?
+  priceActionsJson         Json?
+  manualOverridePricesJson Json?
+  forceManualDowngrade     Boolean                 @default(false)
+  rowStatus                String                  @default("UNMATCHED")
+  notes                    String?
+  createdAt                DateTime                @default(now())
+  updatedAt                DateTime                @updatedAt
+
+  @@index([documentId])
+  @@index([zucchettiSku])
+  @@map("inbound_supplier_document_rows")
+}

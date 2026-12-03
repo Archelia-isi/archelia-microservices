@@ -3,3 +3,5 @@ export * from './photoroom.js';
 export * from './elmarkAi.js';
 export * from './promo/AutoPromoBrain.js';
 export * from './emailAi.js';
+export * from './sdiInvoiceParser.js';
+export * from './supplierDocVision.js';

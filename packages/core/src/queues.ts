@@ -101,3 +101,6 @@ export const sdrScraperQueue = new Queue('sdr-scraper-queue', queueOptions);
 export const sdrSentinelQueue = new Queue('sdr-sentinel-queue', queueOptions);
 export const sdrCopywriterQueue = new Queue('sdr-copywriter-queue', queueOptions);
 export const sdrOutreachQueue = new Queue('sdr-outreach-queue', queueOptions);
+
+// Zucchetti Listini & Carichi Queue
+export const zucchettiListiniQueue = new Queue('zucchetti-listini-queue', queueOptions);

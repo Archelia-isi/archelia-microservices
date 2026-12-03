@@ -1,0 +1,25 @@
+{
+  "name": "@archelia/worker-zucchetti-listini",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/index.js",
+  "scripts": {
+    "start": "node dist/index.js",
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts"
+  },
+  "dependencies": {
+    "@archelia/core": "*",
+    "@archelia/database": "*",
+    "@archelia/typesense": "*",
+    "@archelia/zucchetti": "*",
+    "bullmq": "^5.0.0",
+    "dotenv": "^16.4.5",
+    "ioredis": "^5.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "tsx": "^4.7.1",
+    "typescript": "^5.0.0"
+  }
+}

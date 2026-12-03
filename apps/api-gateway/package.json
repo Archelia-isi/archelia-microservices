@@ -10,12 +10,14 @@
     "build": "tsc && mkdir -p dist/lib/b2bSdr dist/lib/b2bAgentSuite && cp src/lib/b2bSdr/comuni_italiani.json dist/lib/b2bSdr/comuni_italiani.json && cp src/lib/b2bAgentSuite/taxonomy.json dist/lib/b2bAgentSuite/taxonomy.json"
   },
   "dependencies": {
+    "@archelia/ai": "*",
     "@archelia/b2b-database": "^1.0.0",
     "@archelia/core": "*",
     "@archelia/database": "*",
     "@archelia/sdr-database": "^1.0.0",
     "@archelia/shopify": "*",
     "@archelia/typesense": "*",
+    "@archelia/zucchetti": "*",
     "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^11.2.0",
     "@fastify/multipart": "^9.4.0",

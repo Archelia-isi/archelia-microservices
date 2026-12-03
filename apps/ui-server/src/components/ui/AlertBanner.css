@@ -1,0 +1,92 @@
+/* ==========================================================================
+   Archelia Shared UI — AlertBanner (Glassmorphic Callout)
+   Uses exclusively Design Tokens from src/index.css
+   ========================================================================== */
+
+.ui-alert-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  flex-wrap: wrap;
+}
+
+.ui-alert-banner.variant-info {
+  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 9%, var(--color-surface));
+}
+
+.ui-alert-banner.variant-success {
+  border-color: color-mix(in srgb, var(--color-success) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-success) 9%, var(--color-surface));
+}
+
+.ui-alert-banner.variant-warning {
+  border-color: color-mix(in srgb, var(--color-warning) 40%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning) 11%, var(--color-surface));
+}
+
+.ui-alert-banner.variant-danger {
+  border-color: color-mix(in srgb, var(--color-danger) 40%, var(--color-border));
+  background: color-mix(in srgb, var(--color-danger) 11%, var(--color-surface));
+}
+
+.ui-alert-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-md);
+  flex: 1;
+  min-width: 240px;
+}
+
+.ui-alert-banner-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.ui-alert-banner.variant-info .ui-alert-banner-icon {
+  color: var(--color-primary);
+}
+.ui-alert-banner.variant-success .ui-alert-banner-icon {
+  color: var(--color-success);
+}
+.ui-alert-banner.variant-warning .ui-alert-banner-icon {
+  color: var(--color-warning);
+}
+.ui-alert-banner.variant-danger .ui-alert-banner-icon {
+  color: var(--color-danger);
+}
+
+.ui-alert-banner-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ui-alert-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text-main);
+}
+
+.ui-alert-banner-desc {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.ui-alert-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}

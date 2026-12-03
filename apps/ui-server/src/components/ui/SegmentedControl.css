@@ -1,0 +1,121 @@
+/* ==========================================================================
+   Archelia Shared UI — SegmentedControl (Pills & Radio Cards)
+   Uses exclusively Design Tokens from src/index.css
+   ========================================================================== */
+
+.ui-segmented-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--color-hover-light);
+  border: 1px solid var(--color-border);
+  flex-wrap: wrap;
+}
+
+.ui-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  white-space: nowrap;
+}
+
+.ui-segmented-btn:hover:not(:disabled) {
+  color: var(--color-text-main);
+  background: var(--color-hover-light);
+}
+
+.ui-segmented-btn.is-active {
+  background: var(--color-surface-solid);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.ui-segmented-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Rich Card Mode (e.g. 3 Accounting Modes Anti-Double-Load) */
+.ui-segmented-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--spacing-md);
+  width: 100%;
+}
+
+.ui-segmented-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-md);
+  border-radius: var(--radius-lg);
+  border: 1.5px solid var(--color-border);
+  background: var(--color-surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  text-align: left;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.ui-segmented-card:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.ui-segmented-card.is-active {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 9%, var(--color-surface-solid));
+  box-shadow: var(--shadow-md);
+}
+
+.ui-segmented-card.is-active.tone-warning {
+  border-color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface-solid));
+}
+
+.ui-segmented-card.is-active.tone-success {
+  border-color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 10%, var(--color-surface-solid));
+}
+
+.ui-segmented-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ui-segmented-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  width: 100%;
+}
+
+.ui-segmented-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-main);
+}
+
+.ui-segmented-card-desc {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}

@@ -41,9 +41,9 @@ export const canViewApp = (appId: string, store: string = 'RETAIL'): boolean => 
   // Permessi limitati (Operatori, Visitatori)
   const appPerms = user.permissions?.apps?.[appId];
 
-  // Nuove app B2B: se l'utente ha già accesso a b2b_users e il permesso non è ancora stato salvato nel JSON, eredita la visibilità
-  if (appPerms === undefined && ['ai_sdr_b2b', 'b2b_discounts', 'b2b_catalog_builder'].includes(appId)) {
-    return !!user.permissions?.apps?.['b2b_users']?.view;
+  // Nuove app B2B / ERP: se l'utente ha già accesso a b2b_users o products e il permesso non è ancora stato salvato nel JSON, eredita la visibilità
+  if (appPerms === undefined && ['ai_sdr_b2b', 'b2b_discounts', 'b2b_catalog_builder', 'zucchetti_listini'].includes(appId)) {
+    return !!(user.permissions?.apps?.['b2b_users']?.view || user.permissions?.apps?.['products']?.view);
   }
 
   return !!appPerms?.view;
@@ -60,8 +60,8 @@ export const canWriteApp = (appId: string): boolean => {
   }
 
   const appPerms = user.permissions?.apps?.[appId];
-  if (appPerms === undefined && ['ai_sdr_b2b', 'b2b_discounts', 'b2b_catalog_builder'].includes(appId)) {
-    return user.role !== 'VIEWER' && !!user.permissions?.apps?.['b2b_users']?.write;
+  if (appPerms === undefined && ['ai_sdr_b2b', 'b2b_discounts', 'b2b_catalog_builder', 'zucchetti_listini'].includes(appId)) {
+    return user.role !== 'VIEWER' && !!(user.permissions?.apps?.['b2b_users']?.write || user.permissions?.apps?.['products']?.write);
   }
   return !!appPerms?.write;
 };

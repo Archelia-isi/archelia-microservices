@@ -1,0 +1,261 @@
+/* ==========================================================================
+   Archelia Shared UI — AppShell & Layout Primitives
+   Uses exclusively Design Tokens from src/index.css
+   ========================================================================== */
+
+/* Enable true Desktop Glassmorphism (AGENTS.md Section 4) for apps using AppShell,
+   while preserving AppSplashScreen invisibility during initial load */
+.os-window:not(:has(.os-app-splash-active)):not(:has(.eq-splash-active)):has(.ui-app-shell) .window-inner {
+  background: var(--color-app-bg);
+  backdrop-filter: var(--glass-app-blur) saturate(180%);
+  -webkit-backdrop-filter: var(--glass-app-blur) saturate(180%);
+  border: 1px solid var(--color-border-glass);
+}
+
+.os-window:not(:has(.os-app-splash-active)):not(:has(.eq-splash-active)):has(.ui-app-shell) .window-content {
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: transparent;
+  color: var(--color-text-main);
+  transition: opacity var(--transition-normal);
+}
+
+.ui-app-shell.is-loading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ui-app-shell.is-ready {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* StickyHeader inner clean toolbar (zero GlassPanel wrapper, zero redundant h1/h2) */
+.ui-app-shell .ui-sticky-header {
+  border-bottom: 1px solid var(--color-border-glass);
+  background: var(--color-app-bg) !important;
+  backdrop-filter: var(--glass-app-blur) saturate(180%);
+  -webkit-backdrop-filter: var(--glass-app-blur) saturate(180%);
+}
+
+.ui-app-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: 0 var(--spacing-lg);
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.ui-app-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+/* Scrollable main viewport below StickyHeader */
+.ui-app-shell-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--spacing-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+}
+
+/* Stack & Grid Primitives */
+.ui-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.ui-stack-md {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.ui-stack-lg {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+}
+
+.ui-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.ui-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  flex-wrap: wrap;
+}
+
+.ui-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--spacing-md);
+  width: 100%;
+}
+
+.ui-form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--spacing-md);
+  width: 100%;
+}
+
+.ui-form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--spacing-md);
+  width: 100%;
+}
+
+.ui-form-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--spacing-sm);
+  width: 100%;
+}
+
+.ui-split-sidebar-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  gap: var(--spacing-lg);
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .ui-split-sidebar-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Filter Toolbar inside GlassPanel */
+.ui-filter-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  flex-wrap: wrap;
+}
+
+.ui-filter-toolbar-group {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 240px;
+}
+
+.ui-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 150px;
+}
+
+.ui-field-block.grow {
+  flex: 1;
+  min-width: 220px;
+}
+
+.ui-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  letter-spacing: 0.01em;
+}
+
+/* Section Card Header (Never uses h1 or h2) */
+.ui-section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  flex-wrap: wrap;
+}
+
+.ui-section-heading-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.ui-section-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.ui-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-text-main);
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.ui-section-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.ui-section-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.ui-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-text-muted-xs {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.ui-text-strong-sm {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-main);
+}
+
+.ui-pill-list {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  flex-wrap: wrap;
+}

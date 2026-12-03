@@ -32,6 +32,7 @@ import { adminAiWidgetsRoutes } from './routes/admin/ai_widgets.js';
 import { adminFinanceRoutes } from './routes/admin/finance.js';
 import { adminGlobalSearchRoutes } from './routes/admin/globalSearch.js';
 import { adminB2BSdrRoutes } from './routes/admin/b2bSdr.js';
+import { adminZucchettiListiniRoutes } from './routes/admin/zucchettiListini.js';
 import { publicSdrOfferRoutes } from './routes/publicSdrOffer.js';
 async function buildApp() {
   const app = Fastify({
@@ -84,6 +85,7 @@ async function buildApp() {
   await app.register(adminFinanceRoutes);
   await app.register(adminGlobalSearchRoutes);
   await app.register(adminB2BSdrRoutes);
+  await app.register(adminZucchettiListiniRoutes);
 
   return app;
 }

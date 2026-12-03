@@ -23,7 +23,8 @@ const APPS_LIST = [
   { id: 'ui-server', label: 'UI Server' },
   { id: 'worker-suppliers-pull', label: 'Fornitori Pull' },
   { id: 'worker-sdr-scraper', label: 'SDR Scraper & Sentinella' },
-  { id: 'worker-sdr-outreach', label: 'SDR Outreach & Mail' }
+  { id: 'worker-sdr-outreach', label: 'SDR Outreach & Mail' },
+  { id: 'worker-zucchetti-listini', label: 'Listini & Carichi Zucchetti' }
 ];
 
 export default function LogsApp() {
@@ -44,7 +45,7 @@ export default function LogsApp() {
       const res = await fetch(`${API_URL}/api/admin/logs?category=${category}&limit=200`, {
         headers: {
           'Authorization': `Bearer ${token}`,
-          'X-Store-Context': category.startsWith('worker-sdr-') ? 'b2b' : currentStore
+          'X-Store-Context': category.startsWith('worker-sdr-') ? 'B2B' : category === 'worker-zucchetti-listini' ? 'RETAIL' : currentStore
         }
       });
       if (!res.ok) {

@@ -1,0 +1,149 @@
+/* ==========================================================================
+   Archelia Shared UI — PriceComparisonCell, PriceActionBadge & RuleScopeBadge
+   Uses exclusively Design Tokens from src/index.css
+   ========================================================================== */
+
+.ui-price-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-price-cell.align-right {
+  align-items: flex-end;
+}
+
+.ui-price-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  flex-wrap: wrap;
+}
+
+.ui-price-existing {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.ui-price-existing.is-replaced {
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.ui-price-arrow {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.ui-price-final {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.ui-price-final.is-upgrade {
+  color: var(--color-primary);
+}
+
+.ui-price-final.is-protected {
+  color: var(--color-success);
+}
+
+.ui-price-final.is-danger {
+  color: var(--color-danger);
+}
+
+.ui-price-subtext {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+/* Action & Rule Badges */
+.ui-price-action-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.ui-price-action-badge.tone-protected {
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
+  color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 30%, transparent);
+}
+
+.ui-price-action-badge.tone-upgrade {
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  color: var(--color-primary);
+  border-color: color-mix(in srgb, var(--color-primary) 30%, transparent);
+}
+
+.ui-price-action-badge.tone-warning {
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  color: var(--color-warning);
+  border-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+
+.ui-price-action-badge.tone-danger {
+  background: color-mix(in srgb, var(--color-danger) 15%, transparent);
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 35%, transparent);
+}
+
+.ui-price-action-badge.tone-neutral {
+  background: var(--color-hover-light);
+  color: var(--color-text-muted);
+  border-color: var(--color-border);
+}
+
+/* Multiplier Pill (e.g. x 3,50 | +250%) */
+.ui-multiplier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  background: var(--color-hover-light);
+  color: var(--color-text-main);
+  border: 1px solid var(--color-border);
+}
+
+.ui-multiplier-pill.tier-350 {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 28%, transparent);
+}
+
+.ui-multiplier-pill.tier-320 {
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  color: var(--color-warning);
+  border-color: color-mix(in srgb, var(--color-warning) 30%, transparent);
+}
+
+.ui-multiplier-pill.tier-standard {
+  background: color-mix(in srgb, var(--color-primary) 11%, transparent);
+  color: var(--color-primary);
+  border-color: color-mix(in srgb, var(--color-primary) 24%, transparent);
+}
+
+.ui-multiplier-pct {
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.85;
+}
