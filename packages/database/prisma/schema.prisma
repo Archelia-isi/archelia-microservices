@@ -319,6 +319,8 @@ model Product {
   zucchettiCode String @unique
   /// Codice articolo leggibile (SKU visibile al cliente)
   sku           String @unique
+  /// Codice a barre commerciale validato GS1 (EAN-8 / UPC-A / EAN-13 / GTIN-14) per l'unità di vendita singola
+  barcode       String?
 
   // --- Dati prodotto ---
   /// Titolo prodotto (armetatitle)
@@ -446,6 +448,7 @@ model Product {
   @@index([brand])
   @@index([family])
   @@index([publishedOnWeb])
+  @@index([barcode])
   @@map("products")
 }
 
@@ -519,6 +522,8 @@ model ProductMapping {
   lastDataHash        String?
   /// Hash MD5 degli URL immagini ordinati per deduplica Shopify senza usare altText
   lastSyncedImageHash String?
+  /// Ultimo codice a barre EAN/GTIN sincronizzato sulla variante Shopify
+  lastSyncedBarcode   String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1056,6 +1061,7 @@ model ElmarkProcessedProduct {
 
   elmarkCode String @unique
   sku        String @unique
+  barcode    String?
 
   // --- Dati prodotto ---
   title           String?
@@ -1147,6 +1153,7 @@ model ElmarkProcessedProduct {
   @@index([family])
   @@index([publishedOnWeb])
   @@index([processingPhase])
+  @@index([barcode])
   @@map("elmark_processed_products")
 }
 

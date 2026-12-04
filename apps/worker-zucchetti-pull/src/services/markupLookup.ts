@@ -37,6 +37,7 @@ export interface UnitPriceAndCostSources {
 }
 
 export interface ExistingDbProductSnapshot {
+  barcode?: string | null;
   price?: number | null;
   priceList?: string | null;
   priceB2b?: number | null;

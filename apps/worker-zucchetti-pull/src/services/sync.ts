@@ -1,4 +1,13 @@
-import { logger, redis, env, imageService } from '@archelia/core';
+import {
+  logger,
+  redis,
+  env,
+  imageService,
+  sanitizeValidGtin,
+  extractValidGtinFromText,
+  pickPreferredUnitGtin,
+  type UnitBarcodeCandidate,
+} from '@archelia/core';
 import { prisma, Prisma } from '@archelia/database';
 import { zucchettiClient, normalizeErpDate } from '@archelia/zucchetti';
 import {
@@ -87,6 +96,14 @@ export interface ZucchettiArticle {
   utdv?: string;
   ardatainse?: string;
   ardatamodi?: string;
+  /** Eventuali campi codice a barre (`KEY_ARTI`) esposti dalla VQR Zucchetti */
+  arcodbar?: string;
+  key_arti?: string;
+  cacodice?: string;
+  ean?: string;
+  barcode?: string;
+  kaunimis?: string;
+  caukcodi?: string;
 }
 
 interface ActiveListSlot {
@@ -97,6 +114,8 @@ interface ActiveListSlot {
 
 interface AggregatedArticleBucket {
   baseArticle: ZucchettiArticle;
+  barcodeCandidates: UnitBarcodeCandidate[];
+  resolvedBarcode: string | null;
   activeListMap: Map<string, ActiveListSlot>;
   sources: UnitPriceAndCostSources;
   hasPrUca: boolean;
@@ -286,12 +305,41 @@ export class ZucchettiPullService {
       const pdfSkus = this.loadPdfSkus();
       diagnostics.pdfSkuCount = pdfSkus.length;
 
-      // Caricamento batch di regole attive, SKU Price Lock e mappa dual-key Elmark
-      const [allArticles, markupLookup, dbTotalProducts] = await Promise.all([
+      // Caricamento batch di regole attive, SKU Price Lock, mappa dual-key Elmark e codici EAN Elmark
+      const [allArticles, markupLookup, dbTotalProducts, elmarkProcessedBarcodes, elmarkRawBarcodes] = await Promise.all([
         this.fetchAllArticles(),
         loadMarkupRegistryContext(),
         prisma.product.count(),
+        prisma.elmarkProcessedProduct.findMany({
+          select: { sku: true, elmarkCode: true, barcode: true },
+        }),
+        prisma.elmarkRawProduct.findMany({
+          select: { elmarkId: true, rawData: true },
+        }),
       ]);
+
+      const elmarkBarcodeMap = new Map<string, string>();
+      const elmarkKnownSkus = new Set<string>();
+      for (const r of elmarkRawBarcodes) {
+        const rd = typeof r.rawData === 'string' ? JSON.parse(r.rawData) : (r.rawData as any) || {};
+        const valid = sanitizeValidGtin(rd?.barcode);
+        const codeUpper = String(r.elmarkId || '').trim().toUpperCase();
+        if (codeUpper && valid) {
+          elmarkBarcodeMap.set(codeUpper, valid);
+        }
+      }
+      for (const ep of elmarkProcessedBarcodes) {
+        const skuUpper = String(ep.sku || '').trim().toUpperCase();
+        const codeUpper = String(ep.elmarkCode || '').trim().toUpperCase();
+        if (skuUpper) elmarkKnownSkus.add(skuUpper);
+        const valid =
+          sanitizeValidGtin(ep.barcode) ??
+          (codeUpper ? elmarkBarcodeMap.get(codeUpper) ?? null : null);
+        if (valid) {
+          if (skuUpper) elmarkBarcodeMap.set(skuUpper, valid);
+          if (codeUpper) elmarkBarcodeMap.set(codeUpper, valid);
+        }
+      }
 
       diagnostics.zucchettiTotalCount = allArticles.length;
       diagnostics.dbTotalProducts = dbTotalProducts;
@@ -355,6 +403,8 @@ export class ZucchettiPullService {
         if (!agg) {
           agg = {
             baseArticle: a,
+            barcodeCandidates: [],
+            resolvedBarcode: null,
             activeListMap: new Map<string, ActiveListSlot>(),
             sources: {},
             hasPrUca: false,
@@ -376,6 +426,21 @@ export class ZucchettiPullService {
           skuMap.set(sku, agg);
         } else if (!agg.baseArticle.arcodric && a.arcodric && a.arcodric.trim()) {
           agg.baseArticle = { ...agg.baseArticle, arcodric: a.arcodric.trim() };
+        }
+
+        const rawErpBarcode = (
+          a.arcodbar ??
+          a.ean ??
+          a.barcode ??
+          a.key_arti ??
+          a.cacodice ??
+          ''
+        ).trim();
+        if (rawErpBarcode) {
+          agg.barcodeCandidates.push({
+            barcode: rawErpBarcode,
+            uom: (a.kaunimis ?? a.caukcodi ?? '').trim() || undefined,
+          });
         }
 
         // 1. Estrazione Ultimo Costo d'Acquisto (`slvaluca`), con priorità al magazzino fiscale `PR`
@@ -468,6 +533,7 @@ export class ZucchettiPullService {
           where: { sku: { in: skus } },
           select: {
             sku: true,
+            barcode: true,
             price: true,
             priceList: true,
             priceB2b: true,
@@ -511,6 +577,28 @@ export class ZucchettiPullService {
           agg.priceB2b = resolved.priceB2b;
           agg.priceListB2b = resolved.priceListB2b;
 
+          const skuUpper = cleanSku.toUpperCase();
+          const dotIdx = skuUpper.indexOf('.');
+          const afterDot = dotIdx !== -1 ? skuUpper.slice(dotIdx + 1).trim() : skuUpper;
+          const brandUpper = (article.arcodmar ?? article.armarca ?? '').trim().toUpperCase();
+          const isElmarkOrigin =
+            elmarkKnownSkus.has(skuUpper) ||
+            agg.priceList === 'VAELK' ||
+            brandUpper === 'EK' ||
+            agg.seenEk;
+
+          const erpUnitGtin =
+            agg.barcodeCandidates.length > 0
+              ? pickPreferredUnitGtin(agg.barcodeCandidates, article.arunmis1, article.arunmis2)
+              : null;
+          const elmarkGtin = isElmarkOrigin
+            ? elmarkBarcodeMap.get(skuUpper) ?? elmarkBarcodeMap.get(afterDot) ?? null
+            : null;
+          const textGtin = extractValidGtinFromText(article.ardessup);
+          const preservedDbGtin = sanitizeValidGtin(existingDb?.barcode);
+
+          agg.resolvedBarcode = erpUnitGtin ?? elmarkGtin ?? textGtin ?? preservedDbGtin ?? null;
+
           if (resolved.isB2bLocked || resolved.isRetailLocked) {
             diagnostics.lockedSkusProtectedCount++;
           } else if (resolved.priceListB2b === 'B2B' && (agg.sources.unitB2b ?? 0) > 0) {
@@ -549,6 +637,7 @@ export class ZucchettiPullService {
             return prisma.product.upsert({
               where: { sku: cleanSku },
               update: {
+                ...(agg.resolvedBarcode !== null ? { barcode: agg.resolvedBarcode } : {}),
                 title: article.armetatitle || article.ardesart,
                 originalName: article.ardesart,
                 description: article.ardescat || null,
@@ -591,6 +680,7 @@ export class ZucchettiPullService {
               create: {
                 zucchettiCode: article.arcodart,
                 sku: cleanSku,
+                barcode: agg.resolvedBarcode,
                 title: article.armetatitle || article.ardesart,
                 originalName: article.ardesart,
                 description: article.ardescat || null,
@@ -659,6 +749,7 @@ export class ZucchettiPullService {
                 where: { sku: cleanSku },
                 update: {
                   zucchettiCode: article.arcodart,
+                  ...(agg.resolvedBarcode !== null ? { barcode: agg.resolvedBarcode } : {}),
                   title: article.armetatitle || article.ardesart,
                   originalName: article.ardesart,
                   description: article.ardescat || null,
@@ -694,6 +785,7 @@ export class ZucchettiPullService {
                 create: {
                   zucchettiCode: article.arcodart,
                   sku: cleanSku,
+                  barcode: agg.resolvedBarcode,
                   title: article.armetatitle || article.ardesart,
                   originalName: article.ardesart,
                   description: article.ardescat || null,

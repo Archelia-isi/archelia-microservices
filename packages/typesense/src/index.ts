@@ -1,4 +1,4 @@
-import { createRedisConnection } from "@archelia/core";
+import { createRedisConnection, sanitizeValidGtin } from "@archelia/core";
 import { typesenseClient, PRODUCTS_COLLECTION_NAME, GUIDES_COLLECTION_NAME } from './client.js';
 import { shopifyPromoService, TypesensePromoData } from '@archelia/shopify';
 import { prisma } from '@archelia/database';
@@ -47,6 +47,7 @@ export async function initializeTypesenseSchema(forceRecreate: boolean = false) 
         fields: [
           { name: 'id', type: 'string' },
           { name: 'sku', type: 'string' },
+          { name: 'barcode', type: 'string', optional: true },
           { name: 'handle', type: 'string', optional: true },
           { name: 'title', type: 'string' },
           { name: 'original_name', type: 'string', optional: true },
@@ -87,7 +88,18 @@ export async function initializeTypesenseSchema(forceRecreate: boolean = false) 
       });
       console.log('Typesense Products Collection created successfully.');
     } else {
-      console.log('Typesense Products Collection already exists.');
+      const currentSchema: any = await typesenseClient.collections(PRODUCTS_COLLECTION_NAME).retrieve();
+      const hasBarcodeField = Array.isArray(currentSchema?.fields) &&
+        currentSchema.fields.some((f: any) => f.name === 'barcode');
+      if (!hasBarcodeField) {
+        console.log('Migrating Typesense Products Collection in-place: adding optional barcode field...');
+        await typesenseClient.collections(PRODUCTS_COLLECTION_NAME).update({
+          fields: [{ name: 'barcode', type: 'string', optional: true }],
+        });
+        console.log('Typesense Products Collection migrated with barcode field.');
+      } else {
+        console.log('Typesense Products Collection already exists (barcode field present).');
+      }
     }
   } catch (error) {
     console.error('Error initializing Typesense schema:', error);
@@ -199,9 +211,12 @@ export async function syncProductToTypesense(product: any, promoData?: Typesense
       return;
     }
 
+    const validBarcode = sanitizeValidGtin(product.barcode);
+
     const document = {
       id: product.id,
       sku: product.sku || '',
+      barcode: validBarcode || '',
       natural_sku: naturalSku,
       handle: product.shopifyHandle || ((product.title || product.originalName) ? (product.title || product.originalName).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') : ''),
       title: product.title || product.originalName || '',
@@ -387,10 +402,20 @@ export async function runBulkSync() {
   console.log(`Found ${elmarkProducts.length} Elmark products to sync.`);
 
   const skuToDiscgroup = new Map<string, string>();
+  const skuToBarcode = new Map<string, string>();
   for (const ep of elmarkProducts) {
     if (ep.discgroup) {
       skuToDiscgroup.set(ep.sku, ep.discgroup);
       if (ep.elmarkCode) skuToDiscgroup.set(ep.elmarkCode, ep.discgroup);
+    }
+    const validEpBarcode = sanitizeValidGtin((ep as any).barcode);
+    if (validEpBarcode) {
+      skuToBarcode.set(ep.sku, validEpBarcode);
+      skuToBarcode.set(ep.sku.trim().toUpperCase(), validEpBarcode);
+      if (ep.elmarkCode) {
+        skuToBarcode.set(ep.elmarkCode, validEpBarcode);
+        skuToBarcode.set(ep.elmarkCode.trim().toUpperCase(), validEpBarcode);
+      }
     }
   }
   
@@ -403,6 +428,7 @@ export async function runBulkSync() {
     return {
       id: `elmark_${ep.id}`,
       sku: ep.elmarkCode || ep.sku,
+      barcode: sanitizeValidGtin((ep as any).barcode) || '',
       title: ep.title || ep.originalName || '',
       originalName: ep.originalName || ep.title || '',
       description: ep.description || '',
@@ -447,6 +473,11 @@ export async function runBulkSync() {
           promoData = promoMap.get(`gid://shopify/Product/${shopifyId}`) || promoMap.get(shopifyId);
         }
         product.discgroup = product.discgroup || skuToDiscgroup.get(product.sku) || '';
+        product.barcode =
+          sanitizeValidGtin(product.barcode) ||
+          skuToBarcode.get(product.sku) ||
+          skuToBarcode.get(String(product.sku || '').trim().toUpperCase()) ||
+          '';
         await syncProductToTypesense(product, promoData);
         synced++;
       } catch (e) {

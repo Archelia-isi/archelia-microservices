@@ -1,5 +1,5 @@
 import { Agent } from 'undici';
-import { env, logger } from '@archelia/core';
+import { env, logger, pickPreferredUnitGtin, type UnitBarcodeCandidate } from '@archelia/core';
 import { getZucchettiBasicAuth } from './constants.js';
 import { resolveZucchettiBaseUrl } from './boClientV36.js';
 import { getTodayRomeIsoDate, normalizeErpDate } from './adhocPrezziXml.js';
@@ -61,6 +61,14 @@ export interface ZznaArtSalRawRow {
   utdc?: string;
   utdv?: string;
   cpupdtms?: string;
+  /** Campi codice a barre / alias articolo da `KEY_ARTI` quando esposti nella VQR */
+  arcodbar?: string;
+  key_arti?: string;
+  cacodice?: string;
+  ean?: string;
+  barcode?: string;
+  kaunimis?: string;
+  caukcodi?: string;
 }
 
 export interface VqrPriceTierEntry {
@@ -130,6 +138,8 @@ export interface VqrAggregatedArticle {
   arcodart: string;
   /** Codice articolo commerciale (`arcodar2`) */
   arcodar2: string;
+  /** Codice a barre EAN/GTIN validato GS1 Modulo-10 (priorità unità singola `arunmis1`) */
+  barcode: string | null;
   /** Descrizione principale (`ardesart`) */
   ardesart: string;
   ardessup: string;
@@ -278,6 +288,7 @@ export function aggregateVqrArtSalRows(
     article: VqrAggregatedArticle;
     seenPriceKeys: Set<string>;
     activeRowsByList: Map<string, VqrDeduplicatedPriceRow[]>;
+    barcodeCandidates: UnitBarcodeCandidate[];
   }
 
   const buckets = new Map<string, InternalBucket>();
@@ -311,6 +322,7 @@ export function aggregateVqrArtSalRows(
         sku,
         arcodart,
         arcodar2: arcodar2 || sku,
+        barcode: null,
         ardesart: toCleanString(row.ardesart),
         ardessup: toCleanString(row.ardessup),
         ardescat: toCleanString(row.ardescat),
@@ -366,11 +378,22 @@ export function aggregateVqrArtSalRows(
         article,
         seenPriceKeys: new Set<string>(),
         activeRowsByList: new Map<string, VqrDeduplicatedPriceRow[]>(),
+        barcodeCandidates: [],
       };
       buckets.set(sku, bucket);
     }
 
     const { article } = bucket;
+
+    const rawBarcode = toCleanString(
+      row.arcodbar ?? row.ean ?? row.barcode ?? row.key_arti ?? row.cacodice
+    );
+    if (rawBarcode) {
+      bucket.barcodeCandidates.push({
+        barcode: rawBarcode,
+        uom: toCleanString(row.kaunimis ?? row.caukcodi) || undefined,
+      });
+    }
 
     // 1. Aggiorna maxCprownum su qualsiasi riga listino presente (anche scaduta!)
     const rowNum = Math.trunc(toFiniteNumber(row.cprownum, 0));
@@ -525,6 +548,14 @@ export function aggregateVqrArtSalRows(
     } else if (ap.VAELK && ap.VAELK > 0) {
       article.bestActiveNetCost = Number((ap.VAELK / 3.5).toFixed(5));
       article.bestActiveNetCostSource = 'VAELK/3.5';
+    }
+
+    if (bucket.barcodeCandidates.length > 0) {
+      article.barcode = pickPreferredUnitGtin(
+        bucket.barcodeCandidates,
+        article.arunmis1,
+        article.arunmis2
+      );
     }
 
     bySku.set(sku, article);

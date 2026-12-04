@@ -8,6 +8,7 @@ import {
   buildDescriptiveMediaAlt,
   computeMediaSyncHash,
   isRawUrlAltText,
+  sanitizeValidGtin,
   type ActiveVariantPromoLockInfo,
   type EffectiveVariantPriceResult,
 } from '@archelia/shopify';
@@ -53,11 +54,13 @@ export interface ProductSyncDeps {
   buildMediaAlt: (title: string, brandName?: string | null) => string;
   computeMediaHash: (urls: string[], altText: string) => string;
   isRawUrlAlt: (altText: string | null | undefined) => boolean;
+  sanitizeGtin: (raw?: string | null) => string | null;
 }
 
 interface ShopifyVariantNodeInfo {
   id: string;
   sku: string;
+  barcode?: string | null;
   price?: string;
   compareAtPrice?: string | null;
   inventory_item_id?: string;
@@ -73,6 +76,7 @@ interface SkuShopifyEntry {
   id: string;
   status: string;
   variantId?: string;
+  barcode?: string | null;
   inventoryItemId?: string;
 }
 
@@ -90,6 +94,7 @@ interface BatchSyncContext {
   collectionByHandle: Map<string, string>;
   mappingBySku: Map<string, any>;
   elmarkHtmlMap: Map<string, string>;
+  elmarkBarcodeMap: Map<string, string>;
   activePromoLocks: Map<string, ActiveVariantPromoLockInfo>;
 }
 
@@ -248,6 +253,7 @@ export class ProductSyncService {
       buildMediaAlt: buildDescriptiveMediaAlt,
       computeMediaHash: computeMediaSyncHash,
       isRawUrlAlt: isRawUrlAltText,
+      sanitizeGtin: sanitizeValidGtin,
       ...customDeps,
     };
   }
@@ -291,11 +297,14 @@ export class ProductSyncService {
             lastSyncedStock: true,
             lastDataHash: true,
             lastSyncedImageHash: true,
+            lastSyncedBarcode: true,
           },
         }),
         this.deps.prisma.elmarkProcessedProduct.findMany({
-          where: { commercialDescHtml: { not: null } },
-          select: { sku: true, elmarkCode: true, commercialDescHtml: true },
+          where: {
+            OR: [{ commercialDescHtml: { not: null } }, { barcode: { not: null } }],
+          },
+          select: { sku: true, elmarkCode: true, commercialDescHtml: true, barcode: true },
         }),
       ]);
 
@@ -321,6 +330,7 @@ export class ProductSyncService {
       }
 
       const elmarkHtmlMap = this.buildElmarkHtmlMap(elmarkHtmlRows || []);
+      const elmarkBarcodeMap = this.buildElmarkBarcodeMap(elmarkHtmlRows || []);
 
       const blacklistedProducts: any[] = [];
       const activeProducts: any[] = [];
@@ -394,6 +404,7 @@ export class ProductSyncService {
         collectionByHandle,
         mappingBySku,
         elmarkHtmlMap,
+        elmarkBarcodeMap,
         activePromoLocks,
       };
 
@@ -660,12 +671,22 @@ export class ProductSyncService {
 
       const products = await this.deps.prisma.product.findMany({
         where: { publishedOnWeb: true, shopifyId: { not: null } },
-        select: { id: true, sku: true, price: true, shopifyId: true },
+        select: {
+          id: true,
+          sku: true,
+          barcode: true,
+          brand: true,
+          priceList: true,
+          stockEk: true,
+          rawStockEk: true,
+          price: true,
+          shopifyId: true,
+        },
       });
 
       const mappings = await this.deps.prisma.productMapping.findMany({
         where: { zucchettiSku: { in: products.map((p: any) => p.sku) } },
-        select: { zucchettiSku: true, lastSyncedPrice: true, shopifyProductId: true },
+        select: { zucchettiSku: true, lastSyncedPrice: true, lastSyncedBarcode: true, shopifyProductId: true },
       });
 
       const mappingDict = new Map<string, any>((mappings || []).map((m: any) => [m.zucchettiSku, m]));
@@ -708,10 +729,11 @@ export class ProductSyncService {
       // Raggruppa per productId (normalmente 1 variante = 1 prodotto, supporta anche multi-variante)
       interface GroupedVariantPriceUpdate {
         productId: string;
-        variantsInput: Array<{ id: string; price: string; compareAtPrice: string | null }>;
+        variantsInput: Array<{ id: string; price: string; compareAtPrice: string | null; barcode: string | null }>;
         items: Array<{
           sku: string;
           basePrice: number;
+          validBarcode: string | null;
           effective: EffectiveVariantPriceResult;
           activeLock: ActiveVariantPromoLockInfo | null;
         }>;
@@ -739,6 +761,7 @@ export class ProductSyncService {
         }
 
         const basePrice = Number(p.price || 0);
+        const validBarcode = this.deps.sanitizeGtin(p.barcode);
         const effective = this.deps.variantPromoService.computeEffectiveVariantPrice(basePrice, activeLock);
 
         let group = groupedByProduct.get(resolvedShopify.productId);
@@ -755,8 +778,9 @@ export class ProductSyncService {
           id: resolvedShopify.variantId,
           price: effective.priceStr,
           compareAtPrice: effective.compareAtPriceStr,
+          barcode: validBarcode,
         });
-        group.items.push({ sku, basePrice, effective, activeLock });
+        group.items.push({ sku, basePrice, validBarcode, effective, activeLock });
       }
 
       const productGroups = Array.from(groupedByProduct.values());
@@ -774,7 +798,7 @@ export class ProductSyncService {
           varDefs.push(`$${pidVar}: ID!`, `$${varsVar}: [ProductVariantsBulkInput!]!`);
           fields.push(`
             b_${idx}: productVariantsBulkUpdate(productId: $${pidVar}, variants: $${varsVar}) {
-              productVariants { id price compareAtPrice }
+              productVariants { id price compareAtPrice barcode }
               userErrors { field message }
             }
           `);
@@ -815,11 +839,15 @@ export class ProductSyncService {
               dbOps.push(
                 this.deps.prisma.productMapping.upsert({
                   where: { zucchettiSku: item.sku },
-                  update: { lastSyncedPrice: item.basePrice },
+                  update: {
+                    lastSyncedPrice: item.basePrice,
+                    lastSyncedBarcode: item.validBarcode,
+                  },
                   create: {
                     zucchettiSku: item.sku,
                     shopifyProductId: grp.productId,
                     lastSyncedPrice: item.basePrice,
+                    lastSyncedBarcode: item.validBarcode,
                   },
                 })
               );
@@ -877,6 +905,252 @@ export class ProductSyncService {
       log.error(`❌ Errore fatale differential price sync: ${error.message}`, { module: 'worker-shopify-push' });
       throw error;
     }
+  }
+
+  /**
+   * Backfill e allineamento differenziale del campo nativo `variant.barcode` (EAN-8 / UPC-A / EAN-13 / GTIN-14)
+   * tramite GraphQL `productVariantsBulkUpdate` (`2026-01`):
+   * - Valida ogni codice con GS1 Modulo-10 (`sanitizeGtin`): se mancante o non valido invia `barcode: null`.
+   * - NON passa MAI `price` né `compareAtPrice` in `ProductVariantsBulkInput`: le varianti sotto
+   *   `ShopifyVariantPromoLock` o Flash Promo restano intatte al 100%.
+   */
+  async syncVariantBarcodes(): Promise<SyncResult> {
+    const result: SyncResult = { total: 0, created: 0, updated: 0, skipped: 0, errors: 0, details: [] };
+    try {
+      log.info('🏷️ Inizio BARCODE (EAN/GTIN) sync Database -> Shopify (GraphQL productVariantsBulkUpdate)', {
+        module: 'worker-shopify-push',
+      });
+
+      if (!this.deps.isWritesEnabled()) {
+        log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass BARCODE sync per sicurezza.', {
+          module: 'worker-shopify-push',
+        });
+        return result;
+      }
+
+      const [products, elmarkRows] = await Promise.all([
+        this.deps.prisma.product.findMany({
+          select: {
+            id: true,
+            sku: true,
+            barcode: true,
+            brand: true,
+            priceList: true,
+            stockEk: true,
+            rawStockEk: true,
+            shopifyId: true,
+            shopifyStatus: true,
+          },
+        }),
+        this.deps.prisma.elmarkProcessedProduct?.findMany
+          ? this.deps.prisma.elmarkProcessedProduct.findMany({
+              where: { barcode: { not: null } },
+              select: { sku: true, elmarkCode: true, barcode: true },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const elmarkBarcodeMap = this.buildElmarkBarcodeMap(elmarkRows || []);
+      const dbBySku = new Map<string, any>();
+      for (const p of products || []) {
+        if (p.sku) {
+          dbBySku.set(p.sku, p);
+          dbBySku.set(String(p.sku).trim().toUpperCase(), p);
+        }
+      }
+
+      const existingShopifyData = await this.fetchShopifyProducts();
+      result.total = existingShopifyData.length;
+
+      interface GroupedBarcodeUpdate {
+        productId: string;
+        variantsInput: Array<{ id: string; barcode: string | null }>;
+        items: Array<{ sku: string; expectedBarcode: string | null }>;
+      }
+
+      const groups: GroupedBarcodeUpdate[] = [];
+
+      for (const sProd of existingShopifyData) {
+        const productId = toProductGid(sProd.id);
+        const variantsInput: Array<{ id: string; barcode: string | null }> = [];
+        const items: Array<{ sku: string; expectedBarcode: string | null }> = [];
+
+        for (const v of sProd.variants) {
+          const sku = String(v.sku || '').trim();
+          if (!sku || !v.id) {
+            result.skipped++;
+            continue;
+          }
+
+          const dbProd = dbBySku.get(sku) ?? dbBySku.get(sku.toUpperCase()) ?? null;
+          const expectedBarcode = dbProd ? this.resolveProductBarcode(dbProd, elmarkBarcodeMap) : null;
+          const currentShopifyBarcode =
+            v.barcode !== null && v.barcode !== undefined ? String(v.barcode) : null;
+
+          // Già allineato su Shopify -> zero mutazioni superflue
+          if (currentShopifyBarcode === expectedBarcode) {
+            result.skipped++;
+            continue;
+          }
+
+          variantsInput.push({
+            id: v.id,
+            barcode: expectedBarcode,
+          });
+          items.push({ sku, expectedBarcode });
+        }
+
+        if (variantsInput.length > 0) {
+          groups.push({ productId, variantsInput, items });
+        }
+      }
+
+      if (groups.length === 0) {
+        log.info('✅ Tutte le varianti Shopify hanno già il barcode EAN/GTIN allineato.', {
+          module: 'worker-shopify-push',
+        });
+        return result;
+      }
+
+      log.info(
+        `🏷️ Trovati ${groups.length} prodotti Shopify da aggiornare con variant.barcode (zero impatto su price/compareAtPrice)...`,
+        { module: 'worker-shopify-push' }
+      );
+
+      const maxBatchSize = 25;
+      for (let i = 0; i < groups.length; i += maxBatchSize) {
+        const batch = groups.slice(i, i + maxBatchSize);
+        const varDefs: string[] = [];
+        const fields: string[] = [];
+        const variables: Record<string, unknown> = {};
+
+        batch.forEach((grp, idx) => {
+          const pidVar = `pid_${idx}`;
+          const varsVar = `vars_${idx}`;
+          varDefs.push(`$${pidVar}: ID!`, `$${varsVar}: [ProductVariantsBulkInput!]!`);
+          fields.push(`
+            b_${idx}: productVariantsBulkUpdate(productId: $${pidVar}, variants: $${varsVar}) {
+              productVariants { id barcode }
+              userErrors { field message }
+            }
+          `);
+          variables[pidVar] = grp.productId;
+          variables[varsVar] = grp.variantsInput;
+        });
+
+        const mutation = `mutation BarcodeBulkBatch(${varDefs.join(', ')}) {\n${fields.join('\n')}\n}`;
+
+        try {
+          const gqlRes = await this.deps.graphql<any>(mutation, variables, this.storeType);
+          const dbOps: any[] = [];
+          let batchUpdated = 0;
+
+          batch.forEach((grp, idx) => {
+            const aliasKey = `b_${idx}`;
+            const userErrors = gqlRes?.[aliasKey]?.userErrors || [];
+            if (userErrors.length > 0) {
+              const errMsg = userErrors.map((e: any) => e.message).join(', ');
+              log.error(`Errore GraphQL barcode update per ${grp.productId}: ${errMsg}`, {
+                module: 'worker-shopify-push',
+              });
+              result.errors += grp.items.length;
+              return;
+            }
+
+            for (const item of grp.items) {
+              batchUpdated++;
+              if (this.deps.prisma.productMapping?.upsert) {
+                dbOps.push(
+                  this.deps.prisma.productMapping.upsert({
+                    where: { zucchettiSku: item.sku },
+                    update: { lastSyncedBarcode: item.expectedBarcode },
+                    create: {
+                      zucchettiSku: item.sku,
+                      shopifyProductId: grp.productId,
+                      lastSyncedBarcode: item.expectedBarcode,
+                    },
+                  })
+                );
+              }
+            }
+          });
+
+          if (dbOps.length > 0) {
+            await Promise.all(dbOps);
+          }
+          result.updated += batchUpdated;
+
+          if ((i + maxBatchSize) % 500 === 0 || i + maxBatchSize >= groups.length) {
+            log.info(
+              `🏷️ Progresso Barcode Sync: ${Math.min(i + maxBatchSize, groups.length)}/${groups.length} gruppi elaborati (aggiornati: ${result.updated}, errori: ${result.errors})`,
+              { module: 'worker-shopify-push' }
+            );
+          }
+        } catch (e: any) {
+          const failedCount = batch.reduce((acc, g) => acc + g.items.length, 0);
+          log.error(`Errore batch GraphQL barcode: ${e.message}`, { module: 'worker-shopify-push' });
+          result.errors += failedCount;
+        }
+      }
+
+      log.info(
+        `✅ Barcode Sync completata: ${result.updated} varianti aggiornate, ${result.skipped} già allineate, ${result.errors} errori`,
+        { module: 'worker-shopify-push' }
+      );
+      return result;
+    } catch (error: any) {
+      log.error(`❌ Errore fatale barcode sync: ${error.message}`, { module: 'worker-shopify-push' });
+      throw error;
+    }
+  }
+
+  private buildElmarkBarcodeMap(
+    rows: Array<{ sku?: string | null; elmarkCode?: string | null; barcode?: string | null }>
+  ): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const ep of rows) {
+      const valid = this.deps.sanitizeGtin(ep?.barcode);
+      if (!valid) continue;
+      if (ep.sku) {
+        map.set(ep.sku, valid);
+        map.set(ep.sku.trim().toUpperCase(), valid);
+      }
+      if (ep.elmarkCode) {
+        map.set(ep.elmarkCode, valid);
+        map.set(ep.elmarkCode.trim().toUpperCase(), valid);
+      }
+    }
+    return map;
+  }
+
+  private resolveProductBarcode(product: any, elmarkBarcodeMap: Map<string, string>): string | null {
+    const direct = this.deps.sanitizeGtin(product?.barcode);
+    if (direct) return direct;
+
+    const skuTrim = String(product?.sku || '').trim();
+    if (!skuTrim) return null;
+    const skuUpper = skuTrim.toUpperCase();
+
+    const byFullSku = elmarkBarcodeMap.get(skuTrim) ?? elmarkBarcodeMap.get(skuUpper);
+    if (byFullSku) return byFullSku;
+
+    const isElmarkOrigin =
+      product?.priceList === 'VAELK' ||
+      String(product?.brand || '').trim().toUpperCase() === 'EK' ||
+      Number(product?.stockEk || 0) > 0 ||
+      Number(product?.rawStockEk || 0) > 0;
+
+    if (isElmarkOrigin) {
+      const dotIdx = skuUpper.indexOf('.');
+      if (dotIdx !== -1 && dotIdx + 1 < skuUpper.length) {
+        const afterDot = skuUpper.substring(dotIdx + 1).trim();
+        if (afterDot) {
+          return elmarkBarcodeMap.get(afterDot) ?? null;
+        }
+      }
+    }
+
+    return null;
   }
 
   private buildElmarkHtmlMap(
@@ -1071,7 +1345,7 @@ export class ProductSyncService {
               id
               status
               variants(first: 10) {
-                nodes { id sku price compareAtPrice inventoryItem { id } }
+                nodes { id sku barcode price compareAtPrice inventoryItem { id } }
               }
             }
           }
@@ -1087,6 +1361,7 @@ export class ProductSyncService {
           variants: (node.variants?.nodes || []).map((v: any) => ({
             id: v.id,
             sku: v.sku,
+            barcode: v.barcode ?? null,
             price: v.price,
             compareAtPrice: v.compareAtPrice ?? null,
             inventory_item_id: v.inventoryItem?.id,
@@ -1111,6 +1386,7 @@ export class ProductSyncService {
             id: normalizedPid,
             status: String(product.status || 'ACTIVE').toUpperCase(),
             variantId: variant.id,
+            barcode: variant.barcode ?? null,
             inventoryItemId: variant.inventory_item_id,
           };
           map.set(variant.sku, entry);
@@ -1146,10 +1422,9 @@ export class ProductSyncService {
       this.deps.prisma.elmarkProcessedProduct?.findMany
         ? this.deps.prisma.elmarkProcessedProduct.findMany({
             where: {
-              commercialDescHtml: { not: null },
               OR: [{ sku }, { elmarkCode: manufacturerCode }, { elmarkCode: sku }],
             },
-            select: { sku: true, elmarkCode: true, commercialDescHtml: true },
+            select: { sku: true, elmarkCode: true, commercialDescHtml: true, barcode: true },
           })
         : Promise.resolve([]),
       this.deps.variantPromoService.getActivePromoPriceMapForSkus([sku]),
@@ -1174,6 +1449,7 @@ export class ProductSyncService {
       collectionByHandle,
       mappingBySku,
       elmarkHtmlMap: this.buildElmarkHtmlMap(elmarkRows || []),
+      elmarkBarcodeMap: this.buildElmarkBarcodeMap(elmarkRows || []),
       activePromoLocks,
     };
   }
@@ -1238,10 +1514,11 @@ export class ProductSyncService {
         : product.description || product.technicalDesc || '';
     const descriptionHtml = this.deps.sanitizeHtml(rawHtml);
 
-    // 5. Calcolo prezzo variante rispettando eventuale lock multi-giorno attivo (ShopifyVariantPromoLock)
+    // 5. Calcolo prezzo variante rispettando eventuale lock multi-giorno attivo (ShopifyVariantPromoLock) + barcode GS1 Modulo-10
     const basePrice = Number(product.price || 0);
     const activeLock = ctx.activePromoLocks.get(sku) ?? ctx.activePromoLocks.get(sku.toUpperCase()) ?? null;
     const effectivePrice = this.deps.variantPromoService.computeEffectiveVariantPrice(basePrice, activeLock);
+    const validBarcode = this.resolveProductBarcode(product, ctx.elmarkBarcodeMap);
 
     // 6. Costruzione Metafields V1 + V2 (senza chiavi duplicate nello stesso namespace)
     const metafields: Array<{ namespace: string; key: string; value: string; type: string }> = [];
@@ -1317,6 +1594,7 @@ export class ProductSyncService {
           optionValues: [{ name: 'Default Title', optionName: 'Title' }],
           price: effectivePrice.price,
           compareAtPrice: effectivePrice.compareAtPrice,
+          barcode: validBarcode,
           inventoryItem: {
             sku,
             tracked: true,
@@ -1430,6 +1708,7 @@ export class ProductSyncService {
       techData,
       price: effectivePrice.price,
       compareAtPrice: effectivePrice.compareAtPrice,
+      barcode: validBarcode,
       stock: totalStock,
       expectedOrderUrls,
       brand: brandName,
@@ -1452,6 +1731,7 @@ export class ProductSyncService {
         lastSyncedPrice: basePrice,
         lastSyncedStock: totalStock,
         lastDataHash: currentHash,
+        lastSyncedBarcode: validBarcode,
         manufacturerCode,
         ...(hasPhoto
           ? resolvedImageHash
@@ -1465,6 +1745,7 @@ export class ProductSyncService {
         lastSyncedPrice: basePrice,
         lastSyncedStock: totalStock,
         lastDataHash: currentHash,
+        lastSyncedBarcode: validBarcode,
         manufacturerCode,
         ...(resolvedImageHash ? { lastSyncedImageHash: resolvedImageHash } : {}),
       },

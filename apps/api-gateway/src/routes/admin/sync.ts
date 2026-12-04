@@ -45,6 +45,8 @@ export async function adminSyncRoutes(app: FastifyInstance) {
       await shopifyQueue.add('SYNC_ALL_PRODUCTS', {});
     } else if (type === 'sync-shopify-stock') {
       await shopifyQueue.add('SYNC_STOCK_ONLY', {});
+    } else if (type === 'sync-shopify-barcodes') {
+      await shopifyQueue.add('SYNC_BARCODES_ONLY', {});
     } else if (type === 'clean-promos') {
       const promoQueue = new Queue('shopify-promo', { connection: redis as any });
       await promoQueue.add('promo-commands', { command: 'CLEANUP_EXPIRED_PROMOS' });

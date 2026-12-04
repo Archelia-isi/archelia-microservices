@@ -7,8 +7,8 @@ export async function searchProducts(q: string, options?: { includeUnpublished?:
   try {
     const searchParams: any = {
       q: q,
-      query_by: 'sku_prefixes,sku,title,original_name,semantic_tags,brand,family,product_group,category,technical_desc,description',
-      query_by_weights: '200,150,100,100,100,100,80,80,80,60,50',
+      query_by: 'barcode,sku_prefixes,sku,title,original_name,semantic_tags,brand,family,product_group,category,technical_desc,description',
+      query_by_weights: '220,200,150,100,100,100,100,80,80,80,60,50',
       sort_by: (!q || q === '*') 
         ? 'stock_main:desc,stock_ek:desc,natural_sku:asc' 
         : '_text_match:desc,stock_main:desc,stock_ek:desc',
@@ -57,10 +57,10 @@ export async function getProductById(idOrSku: string) {
       // Se fallisce, potrebbe non essere l'ID ma lo SKU
     }
 
-    // Se non lo trova per ID, cerchiamo per SKU esatto
+    // Se non lo trova per ID, cerchiamo per SKU esatto o codice EAN/GTIN esatto
     const searchResults = await typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
       q: '*',
-      filter_by: `sku:=${idOrSku} || natural_sku:=${idOrSku}`,
+      filter_by: `sku:=${idOrSku} || natural_sku:=${idOrSku} || barcode:=${idOrSku}`,
       per_page: 1
     });
     const foundDoc: any = searchResults?.hits?.[0]?.document || null;

@@ -93,6 +93,7 @@ async function syncStandardProductToTypesenseSafe(
   await syncProductToTypesense({
     id: String(product.id),
     sku: product.sku,
+    barcode: product.barcode || '',
     shopifyHandle: product.shopifyHandle || undefined,
     shopifyId: product.shopifyId || undefined,
     shopifyStatus: product.shopifyStatus || undefined,
@@ -174,6 +175,7 @@ async function syncElmarkProductToTypesenseSafe(
   await syncProductToTypesense({
     id: typesenseId,
     sku: typesenseSku,
+    barcode: ep.barcode || '',
     shopifyId: ep.shopifyId || undefined,
     shopifyStatus: ep.shopifyStatus || undefined,
     title: ep.title || ep.originalName || '',

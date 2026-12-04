@@ -35,6 +35,7 @@ export async function adminProductsRoutes(app: FastifyInstance) {
     if (search) {
       where.OR = [
         { sku: { contains: search, mode: 'insensitive' } },
+        { barcode: { contains: search, mode: 'insensitive' } },
         { title: { contains: search, mode: 'insensitive' } },
         { originalName: { contains: search, mode: 'insensitive' } }
       ];

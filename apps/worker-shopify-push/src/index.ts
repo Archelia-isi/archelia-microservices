@@ -32,6 +32,10 @@ const worker = new Worker(
       case 'SYNC_DIFFERENTIAL_PRICES':
         await productSyncService.syncDifferentialPrices();
         break;
+      case 'SYNC_BARCODES_ONLY':
+      case 'BACKFILL_BARCODES':
+        await productSyncService.syncVariantBarcodes();
+        break;
 
       default:
         log.warn(`Job name non supportato: ${job.name}`, { module: 'worker-shopify-push' });

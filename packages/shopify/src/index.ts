@@ -22,3 +22,9 @@ export {
   type VariantPromoPriceDeps,
 } from './promo/VariantPromoPriceService.js';
 export * from './catalog/htmlSanitizer.js';
+export {
+  sanitizeValidGtin,
+  extractValidGtinFromText,
+  pickPreferredUnitGtin,
+  type UnitBarcodeCandidate,
+} from '@archelia/core';
