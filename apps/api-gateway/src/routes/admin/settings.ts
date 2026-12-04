@@ -1,7 +1,10 @@
 import { FastifyInstance } from 'fastify';
 import { prisma } from '@archelia/database';
+import { requireAdmin } from '../auth.js';
 
 export async function adminSettingsRoutes(app: FastifyInstance) {
+  // P0-09: JWT ADMIN/MASTER obbligatorio su GET/POST /api/admin/settings
+  app.addHook('onRequest', requireAdmin);
   
   app.get('/settings', async (request, reply) => {
     try {

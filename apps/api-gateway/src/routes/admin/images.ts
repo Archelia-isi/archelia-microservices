@@ -3,14 +3,18 @@ import { prisma } from '@archelia/database';
 import { logger, imageService } from '@archelia/core';
 import { v2 as cloudinary } from 'cloudinary';
 import sharp from 'sharp';
+import { requireAdmin } from '../auth.js';
 
-// Configure Cloudinary
+// Configure Cloudinary (P0-09: credenziali solo da variabili ambiente Railway, mai hardcoded)
 cloudinary.config({
-  cloud_name: 'dikvomlhu',
-  api_key: '615533243888646',
-  api_secret: 'V0tOJU7LIspzCKChEkwatu2ZnmE',
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 export default async function imagesRoutes(fastify: FastifyInstance) {
+  // P0-09: tutte le rotte immagini richiedono JWT ADMIN/MASTER
+  fastify.addHook('onRequest', requireAdmin);
+
   // GET /api/admin/cloudinary-images
   fastify.get('/cloudinary-images', async (request: FastifyRequest, reply: FastifyReply) => {
     try {

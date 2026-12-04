@@ -50,6 +50,30 @@ export function getCleanPathname(rawUrl: string): string {
 }
 
 /**
+ * P0-06: decodifica percent-encoding del pathname (es. `/api/webhooks/%73hopify/...`) come fa il router Fastify.
+ * Restituisce `null` se la sequenza è malformata (URIError) → la richiesta va rifiutata con 400.
+ */
+export function decodePathnameStrict(rawUrl: string): string | null {
+  try {
+    return getCleanPathname(decodeURIComponent(getCleanPathname(rawUrl)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * P0-06: decide (fail-closed) se una richiesta del plugin webhook è esente da HMAC.
+ * Sono esenti SOLO i 3 browser spy. Se Fastify espone il pattern della rotta risolta (`routeOptions.url`,
+ * non controllabile dal client) si usa quello; altrimenti si usa il pathname decodificato.
+ */
+export function isHmacExemptRequest(routeUrl: string | undefined | null, rawUrl: string): boolean {
+  const decoded = decodePathnameStrict(rawUrl);
+  if (decoded === null) return false;
+  if (routeUrl) return isBrowserSpyPath(routeUrl);
+  return isBrowserSpyPath(decoded);
+}
+
+/**
  * Riconosce i 3 endpoint browser spy (chiamati via fetch/sendBeacon dal tema Shopify senza HMAC),
  * inclusi eventuali prefissi App Proxy (/apps/:subpath/..., /a/:subpath/..., ecc.) e query string.
  */
@@ -168,21 +192,26 @@ function buildBrowserSpyRoutes(spyName: BrowserSpyName): string[] {
 }
 
 export async function shopifyWebhooksRoutes(app: FastifyInstance) {
-  // Hook globale per tutte le rotte sotto /api/webhooks/shopify (esclusi i 3 browser spy)
+  // Hook FAIL-CLOSED per TUTTE le rotte di questo plugin (incapsulato): HMAC obbligatorio salvo i 3 browser spy.
+  // P0-06: il router Fastify decodifica il percent-encoding (`%73hopify` -> `shopify`) mentre `request.url` resta grezzo,
+  // quindi non si usa più un controllo `startsWith('/api/webhooks/shopify')` (fail-open) sull'URL raw.
   app.addHook('preHandler', async (request, reply) => {
-    if (isBrowserSpyPath(request.url)) {
+    const decodedPathname = decodePathnameStrict(request.url);
+    if (decodedPathname === null) {
+      return reply.status(400).send({ error: 'Malformed URL' });
+    }
+
+    const routeUrl = (request as any).routeOptions?.url ?? (request as any).routerPath;
+    if (isHmacExemptRequest(routeUrl, request.url)) {
       return;
     }
 
-    const pathname = getCleanPathname(request.url);
-    if (pathname.startsWith('/api/webhooks/shopify')) {
-      if (!verifyShopifyWebhook(request)) {
-        log.warn('Unauthorized Shopify Webhook request', {
-          url: request.url,
-          module: 'webhook-receiver',
-        });
-        return reply.status(401).send({ error: 'Unauthorized HMAC' });
-      }
+    if (!verifyShopifyWebhook(request)) {
+      log.warn('Unauthorized Shopify Webhook request', {
+        url: request.url,
+        module: 'webhook-receiver',
+      });
+      return reply.status(401).send({ error: 'Unauthorized HMAC' });
     }
   });
 

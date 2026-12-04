@@ -2,8 +2,11 @@ import { FastifyInstance } from 'fastify';
 import { prisma } from '@archelia/database';
 import { generateMjmlEmail } from '@archelia/ai';
 import { z } from 'zod';
+import { requireAdmin } from '../auth.js';
 
 export const marketingRoutes = async (fastify: FastifyInstance) => {
+  // P0-09: JWT ADMIN/MASTER obbligatorio su tutto il modulo Marketing admin
+  fastify.addHook('onRequest', requireAdmin);
   
   // Endpoint per la generazione MJML con Intelligenza Artificiale
   fastify.post<{ Body: { prompt: string } }>('/api/v1/admin/marketing/generate-email', async (request, reply) => {

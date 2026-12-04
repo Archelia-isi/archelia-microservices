@@ -37,6 +37,7 @@ export const authenticate = async (request: FastifyRequest, reply: FastifyReply)
 // Admin Authorization Hook (MASTER or ADMIN)
 export const requireAdmin = async (request: FastifyRequest, reply: FastifyReply) => {
   await authenticate(request, reply);
+  if (reply.sent) return;
   const user = (request as any).user as JwtPayload;
   if (user?.role !== 'ADMIN' && user?.role !== 'MASTER') {
     return reply.status(403).send({ error: 'Forbidden: Admin only' });
@@ -46,12 +47,7 @@ export const requireAdmin = async (request: FastifyRequest, reply: FastifyReply)
 export async function authRoutes(app: FastifyInstance) {
   const fastify = app.withTypeProvider<ZodTypeProvider>();
 
-  fastify.get('/api/auth/debug-db', async () => {
-    return { 
-      url: process.env.DATABASE_URL?.substring(0, 40) + '...',
-      userCount: await prisma.adminUser.count()
-    };
-  });
+  // P0-07: rimossa la rotta pubblica GET /api/auth/debug-db (esponeva DATABASE_URL parziale e conteggio utenti).
 
   fastify.post('/api/auth/login', {
     schema: {

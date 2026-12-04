@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import { env, log, createRedisConnection } from '@archelia/core';
 import Redis from 'ioredis';
 import { PassThrough } from 'stream';
+import { requireAdmin } from '../auth.js';
 
 // Set up BullMQ queue for manual triggers
 const equalizzatoreQueue = new Queue('equalizzatore-commands', {
@@ -58,6 +59,14 @@ function broadcast(message: any) {
 
 export async function adminEqualizzatoreRoutes(app: FastifyInstance) {
   const fastify = app.withTypeProvider<ZodTypeProvider>();
+
+  // P0-09: JWT ADMIN/MASTER obbligatorio su tutto il modulo Equalizzatore, eccetto lo stream SSE di sola lettura
+  // del progresso (EventSource del browser non può inviare l'header Authorization).
+  fastify.addHook('onRequest', async (request, reply) => {
+    const routeUrl = (request as any).routeOptions?.url;
+    if (request.method === 'GET' && routeUrl === '/api/admin/equalizzatore/sse') return;
+    return requireAdmin(request, reply);
+  });
 
   // SSE endpoint for Real-Time progress
   fastify.get('/api/admin/equalizzatore/sse', (request, reply) => {

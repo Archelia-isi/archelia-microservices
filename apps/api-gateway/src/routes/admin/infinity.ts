@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { prisma } from '@archelia/database';
 import { Queue } from 'bullmq';
 import { redis } from '@archelia/core';
+import { requireAdmin } from '../auth.js';
 
 // Pass redis as connection to bullmq
 const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any });
@@ -25,6 +26,8 @@ function toCronExpression(value: number, unit: string, startTime?: string | null
 }
 
 export default async function infinityRoutes(fastify: FastifyInstance) {
+  // P0-09: JWT ADMIN/MASTER obbligatorio su tutto il modulo Infinity
+  fastify.addHook('onRequest', requireAdmin);
   // GET /api/admin/infinity/data (Paginato + Ricerca)
   fastify.get('/data', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
