@@ -23,7 +23,7 @@ export class ZucchettiAuthService {
   }
 
   async getToken(company?: string): Promise<string> {
-    const targetCompany = company || env.ZUCCHETTI_SP_COMPANY_ISI || env.ZUCCHETTI_SP_COMPANY;
+    const targetCompany = company || env.ZUCCHETTI_SP_COMPANY || 'A0002';
     
     if (this.cachedTokens[targetCompany] && Date.now() < this.cachedTokens[targetCompany].expiry) {
       logger.debug(`Utilizzo token Zucchetti cachato per ${targetCompany}`);
@@ -82,7 +82,7 @@ export class ZucchettiAuthService {
   }
 
   async releaseToken(company?: string): Promise<void> {
-    const targetCompany = company || env.ZUCCHETTI_SP_COMPANY_ISI || env.ZUCCHETTI_SP_COMPANY;
+    const targetCompany = company || env.ZUCCHETTI_SP_COMPANY || 'A0002';
     const cached = this.cachedTokens[targetCompany];
     
     if (!cached) {

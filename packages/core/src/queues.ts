@@ -88,7 +88,16 @@ export interface SdrDispatchBatchJobPayload {
 
 export const shopifyCommandsQueue = new Queue('shopify-commands', queueOptions);
 export const shopifyProductsQueue = new Queue('shopify-products', queueOptions);
-export const shopifyOrdersQueue = new Queue('shopify-orders', queueOptions);
+// P0-04: ordini con 6 tentativi e backoff `custom` (strategia `orderBackoffStrategy` in worker-orders-customers),
+// così l'interlock cliente (sync anagrafica 20-25s) non esaurisce i tentativi in ~19s come con l'esponenziale 5s.
+export const shopifyOrdersQueue = new Queue('shopify-orders', {
+  ...queueOptions,
+  defaultJobOptions: {
+    ...queueOptions.defaultJobOptions,
+    attempts: 6,
+    backoff: { type: 'custom' },
+  },
+});
 export const shopifyCustomersQueue = new Queue('shopify-customers', queueOptions);
 export const shopifyTrackingQueue = new Queue('shopify-tracking', queueOptions);
 export const shopifyPromoQueue = new Queue('shopify-promo', queueOptions);

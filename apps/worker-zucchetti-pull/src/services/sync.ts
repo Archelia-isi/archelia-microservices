@@ -218,7 +218,7 @@ export class ZucchettiPullService {
       offset: '0',
       limit: '250000',
       pcpupdtms: '01-01-2000 00:00:00',
-    })) as { data?: ZucchettiArticle[] } | ZucchettiArticle[];
+    }, 'A0002')) as { data?: ZucchettiArticle[] } | ZucchettiArticle[];
 
     let allArticles: ZucchettiArticle[] = [];
     if (Array.isArray(page)) {
@@ -896,7 +896,7 @@ export class ZucchettiPullService {
         offset: '0',
         limit: '250000',
         pcpupdtms,
-      })) as { data?: ZucchettiArticle[] } | ZucchettiArticle[];
+      }, 'A0002')) as { data?: ZucchettiArticle[] } | ZucchettiArticle[];
 
       let articles: ZucchettiArticle[] = [];
       if (Array.isArray(page)) articles = page;
@@ -1033,7 +1033,7 @@ export class ZucchettiPullService {
           offset: '0',
           limit: '250000',
           pcpupdtms,
-        }) as Promise<{ data?: ZucchettiArticle[] } | ZucchettiArticle[]>,
+        }, 'A0002') as Promise<{ data?: ZucchettiArticle[] } | ZucchettiArticle[]>,
         loadMarkupRegistryContext(),
       ]);
 

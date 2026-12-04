@@ -1,7 +1,8 @@
 import { Worker } from 'bullmq';
 import { redis, logger } from '@archelia/core';
 import { processCustomerSync } from './mappers/customer.js';
-import { processOrderSync, ZucchettiCustomerNotReadyError } from './mappers/order.js';
+import { processOrderSync, ZucchettiCustomerNotReadyError, OrderSyncInProgressError } from './mappers/order.js';
+import { orderBackoffStrategy } from './backoff.js';
 
 logger.info('🚀 Avvio Worker Orders/Customers per integrazione Zucchetti...');
 
@@ -44,12 +45,8 @@ const orderWorker = new Worker('shopify-orders', async job => {
   connection: redis as any,
   concurrency: 2, // Manteniamo la concorrenza bassa per l'ERP
   settings: {
-    backoffStrategy: (attemptsMade, type, err) => {
-      if (err instanceof ZucchettiCustomerNotReadyError) {
-        return attemptsMade * 10000;
-      }
-      return Math.pow(2, attemptsMade) * 1000;
-    }
+    // P0-04: attiva SOLO con `backoff: { type: 'custom' }` (impostato su shopifyOrdersQueue in @archelia/core)
+    backoffStrategy: orderBackoffStrategy,
   }
 });
 
@@ -58,8 +55,8 @@ orderWorker.on('completed', job => {
 });
 
 orderWorker.on('failed', (job, err) => {
-  if (err instanceof ZucchettiCustomerNotReadyError) {
-    logger.warn(`⏳ OrderWorker: Job ${job?.id} in attesa (Interlock). Riproverà a breve.`);
+  if (err instanceof ZucchettiCustomerNotReadyError || err instanceof OrderSyncInProgressError) {
+    logger.warn(`⏳ OrderWorker: Job ${job?.id} in attesa (${err.name}). Riproverà a breve.`);
   } else {
     logger.error(`❌ OrderWorker: Job ${job?.id} fallito — ${err.message}`);
   }

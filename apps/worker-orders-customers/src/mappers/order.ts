@@ -1,7 +1,6 @@
 import { prisma } from '@archelia/database';
-import { logger, env } from '@archelia/core';
-import { zucchettiClient, zucchettiAuth } from '@archelia/zucchetti';
-import { ZucchettiClientService } from '@archelia/zucchetti';
+import { logger, env, redis } from '@archelia/core';
+import { zucchettiClient } from '@archelia/zucchetti';
 import { TelegramNotifier } from '../utils/telegram.js';
 import { OrderMailer } from '../utils/mailer.js';
 import { processCustomerSync } from './customer.js';
@@ -13,10 +12,56 @@ export class ZucchettiCustomerNotReadyError extends Error {
   }
 }
 
+/** Un altro job (orders/create vs orders/paid) sta già sincronizzando lo stesso ordine: riprovare più tardi. */
+export class OrderSyncInProgressError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OrderSyncInProgressError';
+  }
+}
+
+const ORDER_DOC_MARKER_TTL_SECONDS = 60 * 60 * 24 * 30;
+const ORDER_LOCK_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Builder XML `ADHOC_DOCUMENTI` (parità 1:1 V1 `orderSyncWorker.ts:147-171`):
+ * - A0002 Izzo Distribuzione: ORDCL logistico, flusso 00004, prezzi netti, MVCODORN C000074, MVSERIAL_K `L<n>`;
+ * - A0001 Izzo Software: ORDCE commerciale, flusso 00009, prezzi IVA inclusa, MVSPETRA lordo, MVSERIAL_K `F<n>`.
+ */
+export function buildOrderDocumentsXml(input: {
+  customerArcId: string;
+  orderDateFormatted: string;
+  shortOrderId: string;
+  shippingPrice: number;
+  xmlRigheA0002: string;
+  xmlRigheA0001: string;
+}): { xmlA0002: string; xmlA0001: string } {
+  const { customerArcId, orderDateFormatted, shortOrderId, shippingPrice, xmlRigheA0002, xmlRigheA0001 } = input;
+  const xmlA0002 = `
+<ADHOC_DOCUMENTI xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ConsolidationDate="01-01-1900" applicationId="00004">
+  <Add_ADHOC_DOCUMENTI MVCLADOC="OR" MVCODCON="${customerArcId}" MVCODORN="C000074" MVDATDOC="${orderDateFormatted}" MVDATREG="${orderDateFormatted}" MVFLVEAC="V" MVSERIAL_K="L${shortOrderId}" MVTIPDOC="ORDCL">
+    <BO_ADHOC_DOCUMENTI_d>
+${xmlRigheA0002}
+    </BO_ADHOC_DOCUMENTI_d>
+  </Add_ADHOC_DOCUMENTI>
+</ADHOC_DOCUMENTI>`.trim();
+
+  const xmlA0001 = `
+<ADHOC_DOCUMENTI xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ConsolidationDate="01-01-1900" applicationId="00009">
+  <Add_ADHOC_DOCUMENTI MVCLADOC="OR" MVCODCON="${customerArcId}" MVDATDOC="${orderDateFormatted}" MVDATREG="${orderDateFormatted}" MVFLVEAC="V" MVSERIAL_K="F${shortOrderId}" MVTIPDOC="ORDCE" MVSPETRA="${shippingPrice}">
+    <BO_ADHOC_DOCUMENTI_d>
+${xmlRigheA0001}
+    </BO_ADHOC_DOCUMENTI_d>
+  </Add_ADHOC_DOCUMENTI>
+</ADHOC_DOCUMENTI>`.trim();
+
+  return { xmlA0002, xmlA0001 };
+}
+
 /**
  * Mappa un array di Line Items Shopify in XML righe documento Zucchetti.
  */
-function buildXmlLineItems(lineItems: any[], isLogistica: boolean = false): string {
+export function buildXmlLineItems(lineItems: any[], isLogistica: boolean = false): string {
   return lineItems.map((item, index) => {
     // Calcola il prezzo base unitario e sottrai la porzione di sconto totale applicata alla singola riga
     const basePrice = parseFloat(item.price || 0);
@@ -124,6 +169,33 @@ export async function processOrderSync(orderPayload: any) {
     return;
   }
 
+  // P1-13: lock distribuito per ordine (orders/create e orders/paid arrivano quasi insieme e il worker ha concurrency 2)
+  const lockKey = `zucchetti:order-lock:${shopifyOrderIdStr}`;
+  const lockToken = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const acquired = await redis.set(lockKey, lockToken, 'PX', ORDER_LOCK_TTL_MS, 'NX');
+  if (!acquired) {
+    throw new OrderSyncInProgressError(`Ordine ${shopifyOrderIdStr} già in sincronizzazione da un altro job.`);
+  }
+  try {
+    await syncOrderToZucchettiLocked(orderPayload, shopifyOrderIdStr, shopifyCustomerId, orderDateFormatted, shortOrderId);
+  } finally {
+    try {
+      if ((await redis.get(lockKey)) === lockToken) {
+        await redis.del(lockKey);
+      }
+    } catch (lockErr: any) {
+      logger.warn(`Rilascio lock ordine ${shopifyOrderIdStr} non riuscito: ${lockErr?.message || lockErr}`);
+    }
+  }
+}
+
+async function syncOrderToZucchettiLocked(
+  orderPayload: any,
+  shopifyOrderIdStr: string,
+  shopifyCustomerId: string,
+  orderDateFormatted: string,
+  shortOrderId: string
+): Promise<void> {
   // 0.5. Idempotenza (deduplica orders/create + orders/paid sullo stesso ordine già sincronizzato)
   const existingQueueOrder = await prisma.zelZucchettiOrderQueue.findUnique({
     where: { shopifyOrderId: shopifyOrderIdStr },
@@ -291,49 +363,43 @@ export async function processOrderSync(orderPayload: any) {
     throw new Error('L\'ordine non ha righe valide (SKU mancanti o carrello vuoto). Impossibile importare.');
   }
 
-  const tipoDocCommerciale = 'ORDCE';
-  const classDocCommerciale = 'OR';
-
 
   try {
     if (!env.ENABLE_GLOBAL_WRITES) {
       logger.warn(`⚠️ ENABLE_GLOBAL_WRITES è false. Bypass invio ordine a Zucchetti per sicurezza.`);
-      logger.debug(`[Dry-Run A0002] XML Righe A0002 generato`);
-      logger.debug(`[Dry-Run A0001] XML Righe A0001 generato con MVSPETRA=${shippingPrice}`);
     } else {
-      await zucchettiAuth.withToken(async (token) => {
-        // ==========================================
-        // 1. CHIAMATA A0002: IZZO DISTRIBUZIONE (Logistica)
-        // ==========================================
-        const xmlA0002 = `
-<ADHOC_DOCUMENTI xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ConsolidationDate="01-01-1900" applicationId="00004">
-  <Add_ADHOC_DOCUMENTI MVCLADOC="OR" MVCODCON="${customerArcId}" MVCODORN="C000074" MVDATDOC="${orderDateFormatted}" MVDATREG="${orderDateFormatted}" MVFLVEAC="V" MVSERIAL_K="L${shortOrderId}" MVTIPDOC="ORDCL">
-    <BO_ADHOC_DOCUMENTI_d>
-${xmlRigheA0002}
-    </BO_ADHOC_DOCUMENTI_d>
-  </Add_ADHOC_DOCUMENTI>
-</ADHOC_DOCUMENTI>`.trim();
-
-        logger.info(`➤ [A0002] Lancio Ordine Logistico (ORDCL) per ${orderPayload.name}...`);
-        await zucchettiClient.importData(token, xmlA0002, 'A0002');
-        logger.info(`✅ [A0002] Logistica OK.`);
-
-        // ==========================================
-        // 2. CHIAMATA A0001: IZZO SOFTWARE (Fatturazione)
-        // ==========================================
-        const xmlA0001 = `
-<ADHOC_DOCUMENTI xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ConsolidationDate="01-01-1900" applicationId="00009">
-  <Add_ADHOC_DOCUMENTI MVCLADOC="${classDocCommerciale}" MVCODCON="${customerArcId}" MVDATDOC="${orderDateFormatted}" MVDATREG="${orderDateFormatted}" MVFLVEAC="V" MVSERIAL_K="F${shortOrderId}" MVTIPDOC="${tipoDocCommerciale}" MVSPETRA="${shippingPrice}">
-    <BO_ADHOC_DOCUMENTI_d>
-${xmlRigheA0001}
-    </BO_ADHOC_DOCUMENTI_d>
-  </Add_ADHOC_DOCUMENTI>
-</ADHOC_DOCUMENTI>`.trim();
-
-        logger.info(`➤ [A0001] Lancio Documento Commerciale (${tipoDocCommerciale}) per ${orderPayload.name}...`);
-        await zucchettiClient.importData(token, xmlA0001, 'A0001');
-        logger.info(`✅ [A0001] Commerciale OK.`);
+      const { xmlA0002, xmlA0001 } = buildOrderDocumentsXml({
+        customerArcId: String(customerArcId),
+        orderDateFormatted,
+        shortOrderId,
+        shippingPrice,
+        xmlRigheA0002,
+        xmlRigheA0001,
       });
+
+      // P0-01/P0-03: due import BO separati, ciascuno col PROPRIO token aziendale (A0002 → 00004, A0001 → 00009).
+      // Marker Redis per azienda: se A0002 è già andato a buon fine e fallisce solo A0001, il retry NON
+      // reinvia l'ORDCL logistico (MVSERIAL_K statico → evita duplicati/errori "già presente").
+      const doneA0002Key = `zucchetti:order-doc:${shopifyOrderIdStr}:A0002`;
+      const doneA0001Key = `zucchetti:order-doc:${shopifyOrderIdStr}:A0001`;
+
+      if (await redis.get(doneA0002Key)) {
+        logger.info(`↪️ [A0002] ORDCL già importato per ${orderPayload.name} — skip reinvio.`);
+      } else {
+        logger.info(`➤ [A0002] Lancio Ordine Logistico (ORDCL) per ${orderPayload.name}...`);
+        await zucchettiClient.importBusinessObject('ADHOC_DOCUMENTI', xmlA0002, 'A0002');
+        await redis.set(doneA0002Key, new Date().toISOString(), 'EX', ORDER_DOC_MARKER_TTL_SECONDS);
+        logger.info(`✅ [A0002] Logistica OK.`);
+      }
+
+      if (await redis.get(doneA0001Key)) {
+        logger.info(`↪️ [A0001] ORDCE già importato per ${orderPayload.name} — skip reinvio.`);
+      } else {
+        logger.info(`➤ [A0001] Lancio Documento Commerciale (ORDCE) per ${orderPayload.name}...`);
+        await zucchettiClient.importBusinessObject('ADHOC_DOCUMENTI', xmlA0001, 'A0001');
+        await redis.set(doneA0001Key, new Date().toISOString(), 'EX', ORDER_DOC_MARKER_TTL_SECONDS);
+        logger.info(`✅ [A0001] Commerciale OK.`);
+      }
     }
 
     await prisma.zelZucchettiOrderQueue.update({
@@ -354,4 +420,3 @@ ${xmlRigheA0001}
     throw err;
   }
 }
-

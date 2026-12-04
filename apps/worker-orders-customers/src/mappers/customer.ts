@@ -1,114 +1,264 @@
 import { prisma } from '@archelia/database';
 import { logger, env } from '@archelia/core';
-import { xmlBuilder, zucchettiClient, zucchettiAuth } from '@archelia/zucchetti';
+import { buildBoXml, zucchettiClient, type ZucchettiCompany } from '@archelia/zucchetti';
 
-async function generateNextArcId(): Promise<string> {
-  const lastCustomer = await prisma.zelShopifyCustomer.findFirst({
-    where: { zucchettiArcId: { not: null } },
-    orderBy: { zucchettiArcId: 'desc' },
-  });
+/**
+ * Task XML verso Zucchetti (formato persistito in `zelZucchettiCustomerQueue.xmlPayload`, identico a V1).
+ */
+export interface ZucchettiCustomerTask {
+  action: 'ADHOC_CONTI' | 'ADHOC_SEDI' | 'DES_DIVE';
+  payload: string;
+}
 
-  if (!lastCustomer || !lastCustomer.zucchettiArcId) {
-    return 'ARC000001A';
-  }
-
-  const match = lastCustomer.zucchettiArcId.match(/^ARC(\d+)A$/);
-  if (!match) return 'ARC000001A';
-
-  const nextNumber = parseInt(match[1], 10) + 1;
-  const paddedNumber = nextNumber.toString().padStart(6, '0');
-  return `ARC${paddedNumber}A`;
+export interface CustomerTaskInput {
+  shopifyId: string;
+  email?: string | null;
+  phone?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  billingAddress?: any;
+  addresses?: any[];
+  fiscalData?: Record<string, any> | null;
 }
 
 /**
- * Esegue un'operazione su Zucchetti con logica di fallback UPSERT
+ * P0-02 — Builder XSD ad ATTRIBUTI per `ADHOC_CONTI` + Sedi Diverse (`ADHOC_SEDI` + `DES_DIVE`),
+ * porting fedele di V1 `archelia-middleware/src/services/zucchetti/customerMapper.ts:64-174`.
+ * Restituisce `null` se il cliente non ha un indirizzo completo (requisito minimo ERP).
  */
-async function zucchettiUpsert(token: string, action: string, payload: string, company: string, recordArcId: string) {
+export function buildCustomerZucchettiTasks(
+  record: CustomerTaskInput,
+  targetArcId: string,
+  isUpdate: boolean
+): ZucchettiCustomerTask[] | null {
+  const addresses = Array.isArray(record.addresses) ? record.addresses : [];
+  let primaryAddress = record.billingAddress as any;
+  if ((!primaryAddress || Object.keys(primaryAddress).length === 0) && addresses.length > 0) {
+    primaryAddress = addresses[0];
+  }
+  if (!primaryAddress || !primaryAddress.address1 || !primaryAddress.city || !primaryAddress.zip) {
+    return null;
+  }
+
+  const fiscalData = (record.fiscalData || {}) as Record<string, any>;
+  const pIva = String(fiscalData.pIva || '');
+  const cFiscale = String(fiscalData.cFiscale || '');
+
+  let anforgiu = '';
+  if (pIva) {
+    anforgiu = primaryAddress.company ? 'SRL' : 'IND';
+  } else {
+    anforgiu = 'PER';
+  }
+
+  const nome = primaryAddress.first_name || record.firstName || '';
+  const cognome = primaryAddress.last_name || record.lastName || '';
+  const descrizione =
+    String(primaryAddress.company || '').trim() || `${cognome} ${nome}`.trim() || record.email || 'Cliente';
+  const descrizioneMax60 = descrizione.substring(0, 60);
+
+  const customerFieldsBase: Record<string, string> = {
+    '@_AddNew': isUpdate ? 'N' : 'S',
+    '@_ANTIPCON_K': 'C',
+    '@_ANCODICE_K': targetArcId,
+    '@_ANCATCON': 'CLIG',
+    '@_ANCONSUP': '01030201',
+    '@_ANPARTSN': 'S',
+    '@_ANCODPAG': '',
+    '@_AN__NOME': nome,
+    '@_ANCOGNOM': cognome,
+    '@_AN_EMAIL': record.email || '',
+    '@_ANNUMCEL': record.phone || primaryAddress.phone || '',
+    '@_ANINDIRI': (primaryAddress.address1 + (primaryAddress.address2 ? ` ${primaryAddress.address2}` : '')).substring(0, 40),
+    '@_ANLOCALI': primaryAddress.city,
+    '@_ANPROVIN': primaryAddress.province_code || '',
+    '@_AN___CAP': primaryAddress.zip,
+    '@_ANCODFIS': cFiscale,
+    '@_ANPARIVA': pIva,
+    '@_ANFORGIU': anforgiu,
+  };
+
+  const finalCustomerFields = isUpdate
+    ? customerFieldsBase
+    : { ...customerFieldsBase, '@_DescriNoZoom': descrizioneMax60 };
+
+  const operation = isUpdate ? 'Update' : 'Add';
+  const tasks: ZucchettiCustomerTask[] = [
+    { action: 'ADHOC_CONTI', payload: buildBoXml('ADHOC_CONTI', operation, finalCustomerFields) },
+  ];
+
+  const primaryId = primaryAddress.id;
+  for (const addr of addresses) {
+    if (!addr || addr.id === undefined || addr.id === null) continue;
+    if (addr.id === primaryId) continue;
+    if (!addr.address1 || !addr.city) continue;
+
+    const sedeId = `S${addr.id.toString().substring(0, 9)}`;
+    const sedeFields: Record<string, string> = {
+      '@_OFOFFICEID_K': sedeId,
+      '@_OFDESCRI': `${addr.first_name || nome} ${addr.last_name || cognome}`.substring(0, 40),
+      '@_OFADDRESS': (addr.address1 + (addr.address2 ? ` ${addr.address2}` : '')).substring(0, 40),
+      '@_OFLOCAL': addr.city,
+      '@_OFPROV': addr.province_code || '',
+      '@_OFCAP': addr.zip || '',
+      '@_useMappingDirect': 'S',
+    };
+    tasks.push({ action: 'ADHOC_SEDI', payload: buildBoXml('ADHOC_SEDI', operation, sedeFields) });
+
+    // Ordine attributi RIGOROSO (parser Zucchetti di produzione con .xsd mancante); DDCOMPANYID iniettato al dispatch
+    const linkFields: Record<string, string> = {
+      '@_DDCODDES_K': sedeId,
+      '@_DDCODICE_K': targetArcId,
+      '@_DDOFFICEID': sedeId,
+      '@_DDTIPCON_K': 'C',
+    };
+    tasks.push({ action: 'DES_DIVE', payload: buildBoXml('DES_DIVE', operation, linkFields) });
+  }
+
+  return tasks;
+}
+
+/** Inietta `OFCOMPANYID_K` / `DDCOMPANYID` reali (estratti da `zzna_clienti`) nelle Sedi Diverse (parità V1). */
+export function injectCompanyIdIntoTask(task: ZucchettiCustomerTask, companyId: string): string {
+  if (task.action === 'ADHOC_SEDI') {
+    return task.payload.replace(/<(Add_|Update_)(ADHOC_SEDI)(\s|>)/, `<$1$2 OFCOMPANYID_K="${companyId}"$3`);
+  }
+  if (task.action === 'DES_DIVE') {
+    return task.payload.replace(/<(Add_|Update_)(DES_DIVE)(\s|>)/, `<$1$2 DDCOMPANYID="${companyId}"$3`);
+  }
+  return task.payload;
+}
+
+/** Converte un payload A0002 nel flusso A0001 (applicationId 00009, ANCATCON CLIBE per ADHOC_CONTI). */
+export function toA0001Payload(task: ZucchettiCustomerTask): string {
+  let payload = task.payload.replace(/applicationId="[^"]+"/, 'applicationId="00009"');
+  if (task.action === 'ADHOC_CONTI') {
+    payload = payload.replace(/ANCATCON="[^"]+"/, 'ANCATCON="CLIBE"');
+  }
+  return payload;
+}
+
+/**
+ * Fallback UPSERT (parità V1 `customerSyncWorker.ts:16-63`):
+ * Update su entità inesistente → Add (con `DescriNoZoom` + `AddNew="S"`); Add su entità esistente → Update.
+ */
+export function buildUpsertFallbackPayload(payload: string, errorMsg: string): string | null {
+  const msg = errorMsg || '';
+  const lower = msg.toLowerCase();
+  if (
+    payload.includes('<Update_') &&
+    (msg.includes('401') ||
+      msg.includes('non risulta inviata') ||
+      msg.includes('non è mai stata inviata') ||
+      msg.includes('entità inesistente') ||
+      msg.includes('Update fallito'))
+  ) {
+    let fallback = payload.replace(/<Update_/g, '<Add_').replace(/<\/Update_/g, '</Add_');
+    if (fallback.includes('<Add_ADHOC_CONTI')) {
+      const nome = fallback.match(/AN__NOME="([^"]*)"/)?.[1] || '';
+      const cognome = fallback.match(/ANCOGNOM="([^"]*)"/)?.[1] || '';
+      const email = fallback.match(/AN_EMAIL="([^"]*)"/)?.[1] || 'Cliente';
+      const descrizione = (`${cognome} ${nome}`.trim() || email).substring(0, 60);
+      fallback = fallback.replace('<Add_ADHOC_CONTI ', `<Add_ADHOC_CONTI DescriNoZoom="${descrizione}" `);
+      fallback = fallback.replace('AddNew="N"', 'AddNew="S"');
+    }
+    return fallback;
+  }
+  if (
+    payload.includes('<Add_') &&
+    (lower.includes('già present') || lower.includes('duplicat') || lower.includes('already exists'))
+  ) {
+    return payload.replace(/<Add_/g, '<Update_').replace(/<\/Add_/g, '</Update_').replace('AddNew="S"', 'AddNew="N"');
+  }
+  return null;
+}
+
+async function zucchettiUpsert(action: string, payload: string, company: ZucchettiCompany, recordArcId: string) {
   try {
-    await zucchettiClient.importData(token, payload, company);
+    await zucchettiClient.importBusinessObject(action, payload, company);
   } catch (err: any) {
-    const errorMsg = err.message || '';
-    
-    // Fallback da Update ad Add
-    if (payload.includes('<Upd_') && (errorMsg.includes('401') || errorMsg.includes('non risulta inviata') || errorMsg.includes('non è mai stata inviata') || errorMsg.includes('entità inesistente') || errorMsg.includes('Update fallito'))) {
-      logger.warn(`⚠️ [${recordArcId}] Zucchetti ${action} su ${company}: Update fallito (entità inesistente). Tento fallback in Add...`);
-      let fallbackPayload = payload.replace(/<Upd_/g, '<Add_').replace(/<\/Upd_/g, '</Add_');
-      
-      if (fallbackPayload.includes('<Add_ADHOC_CONTI')) {
-        const nomeMatch = fallbackPayload.match(/AENOME>([^<]*)<\/AENOME/);
-        const cognomMatch = fallbackPayload.match(/AECOGNOM>([^<]*)<\/AECOGNOM/);
-        const descMatch = fallbackPayload.match(/ANDENOMI>([^<]*)<\/ANDENOMI/);
-        
-        let descrizione = 'Cliente';
-        if (descMatch) {
-          descrizione = descMatch[1];
-        } else if (nomeMatch && cognomMatch) {
-          descrizione = `${cognomMatch[1]} ${nomeMatch[1]}`.trim();
-        }
-        
-        const descrizioneMax60 = descrizione.substring(0, 60);
-
-        fallbackPayload = fallbackPayload.replace('<Add_ADHOC_CONTI_d>', `<Add_ADHOC_CONTI_d>\n<DescriNoZoom>${descrizioneMax60}</DescriNoZoom>`);
-      }
-
-      await zucchettiClient.importData(token, fallbackPayload, company);
-      return;
-    }
-
-    // Fallback da Add ad Update
-    if (payload.includes('<Add_') && (errorMsg.toLowerCase().includes('già present') || errorMsg.toLowerCase().includes('duplicat') || errorMsg.toLowerCase().includes('already exists'))) {
-      logger.warn(`⚠️ [${recordArcId}] Zucchetti ${action} su ${company}: Add fallito (entità già presente). Tento fallback in Update...`);
-      const fallbackPayload = payload.replace(/<Add_/g, '<Upd_').replace(/<\/Add_/g, '</Upd_');
-      await zucchettiClient.importData(token, fallbackPayload, company);
-      return;
-    }
-
-    throw err;
+    const fallback = buildUpsertFallbackPayload(payload, err?.message || '');
+    if (!fallback) throw err;
+    logger.warn(`⚠️ [${recordArcId}] Zucchetti ${action} su ${company}: fallback UPSERT (${err?.message || err})`);
+    await zucchettiClient.importBusinessObject(action, fallback, company);
   }
 }
+
+async function extractCompanyId(arcId: string, company: ZucchettiCompany): Promise<string> {
+  const qRes = await zucchettiClient.query('zzna_clienti', { Ancodice: arcId }, company, { silent: true });
+  if (qRes && typeof qRes === 'object') {
+    const parsed = qRes as any;
+    const list = parsed.dataset || parsed.data || parsed.zzna_clienti || (Array.isArray(parsed) ? parsed : [parsed]);
+    const records = Array.isArray(list) ? list : list ? [list] : [];
+    if (records.length > 0) {
+      return records[0].Ancompanyid || records[0].ANCOMPANYID || records[0].ancompanyid || '';
+    }
+  }
+  return '';
+}
+
+async function generateNextArcId(): Promise<string> {
+  const [lastQueue, lastCustomer] = await Promise.all([
+    prisma.zelZucchettiCustomerQueue.findFirst({
+      where: { arcId: { startsWith: 'ARC' } },
+      orderBy: { arcId: 'desc' },
+      select: { arcId: true },
+    }),
+    prisma.zelShopifyCustomer.findFirst({
+      where: { zucchettiArcId: { startsWith: 'ARC' } },
+      orderBy: { zucchettiArcId: 'desc' },
+      select: { zucchettiArcId: true },
+    }),
+  ]);
+  let maxNumber = 0;
+  for (const code of [lastQueue?.arcId, lastCustomer?.zucchettiArcId]) {
+    const m = String(code || '').match(/^ARC(\d{6})[A-Z]$/);
+    if (m) maxNumber = Math.max(maxNumber, parseInt(m[1], 10));
+  }
+  if (maxNumber === 0 && (lastQueue || lastCustomer)) {
+    return `ARC${Date.now().toString().slice(-6)}A`;
+  }
+  return `ARC${(maxNumber + 1).toString().padStart(6, '0')}A`;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function processCustomerSync(customerPayload: any) {
   const shopifyId = customerPayload.id?.toString();
   if (!shopifyId) return;
 
-  // SICUREZZA CRITICA DRY-RUN: finché ENABLE_GLOBAL_WRITES è false, l'anagrafica e la coda clienti
-  // Zucchetti sono gestite dal sistema legacy (archelia-middleware). Non sovrascrivere MAI
-  // zel_shopify_customer né zel_zucchetti_customer_queue (evita conflitti formato xmlPayload e falsi SYNCED).
   if (!env.ENABLE_GLOBAL_WRITES) {
     logger.warn(
-      `⚠️ [DRY-RUN] ENABLE_GLOBAL_WRITES=false — skip totale scritture su coda clienti e Zucchetti per cliente Shopify ID ${shopifyId}. Gestito dal middleware legacy.`
+      `⚠️ [DRY-RUN] ENABLE_GLOBAL_WRITES=false — skip totale scritture su coda clienti e Zucchetti per cliente Shopify ID ${shopifyId}.`
     );
     return;
   }
 
   logger.info(`📦 CustomerWorker: Avvio sincronizzazione per cliente Shopify ID ${shopifyId}`);
-  
-  // 1. Upsert del cliente in zelShopifyCustomer per evitare l'errore Mapper Engine
-  let pAddresses = customerPayload.addresses || [];
-  let pPrimaryAddress = customerPayload.default_address || pAddresses[0] || {};
-  let pFiscalData: any = {};
 
-  if (customerPayload.metafields) {
-    // Prova a recuperare metaobject o metafield
-    const pIva = customerPayload.metafields.find((m: any) => m.key === 'partita_iva')?.value;
-    const cFiscale = customerPayload.metafields.find((m: any) => m.key === 'codice_fiscale')?.value;
-    const sdi = customerPayload.metafields.find((m: any) => m.key === 'codice_sdi')?.value;
-    const pec = customerPayload.metafields.find((m: any) => m.key === 'pec')?.value;
-    if (pIva || cFiscale || sdi || pec) {
-      pFiscalData = { pIva, cFiscale, sdi, pec };
-    }
+  // 1. Upsert CRM locale (senza azzerare dati fiscali/indirizzi già cristallizzati dagli ordini)
+  const pAddresses = Array.isArray(customerPayload.addresses) ? customerPayload.addresses : [];
+  const pPrimaryAddress = customerPayload.default_address || pAddresses[0] || null;
+  let pFiscalData: Record<string, any> = {};
+  if (Array.isArray(customerPayload.metafields)) {
+    const pick = (key: string) => customerPayload.metafields.find((m: any) => m?.key === key)?.value;
+    const candidate = { pIva: pick('partita_iva'), cFiscale: pick('codice_fiscale'), sdi: pick('codice_sdi'), pec: pick('pec') };
+    pFiscalData = Object.fromEntries(Object.entries(candidate).filter(([, v]) => typeof v === 'string' && v.trim()));
   }
+
+  const existing = await prisma.zelShopifyCustomer.findUnique({ where: { shopifyId } });
+  const mergedFiscal = { ...((existing?.fiscalData as Record<string, any>) || {}), ...pFiscalData };
 
   const shopifyRecord = await prisma.zelShopifyCustomer.upsert({
     where: { shopifyId },
     update: {
-      email: customerPayload.email || null,
-      firstName: customerPayload.first_name || null,
-      lastName: customerPayload.last_name || null,
-      phone: customerPayload.phone || null,
-      billingAddress: pPrimaryAddress,
-      addresses: pAddresses,
-      fiscalData: Object.keys(pFiscalData).length > 0 ? pFiscalData : undefined,
+      email: customerPayload.email || existing?.email || null,
+      firstName: customerPayload.first_name || existing?.firstName || null,
+      lastName: customerPayload.last_name || existing?.lastName || null,
+      phone: customerPayload.phone || existing?.phone || null,
+      ...(pPrimaryAddress ? { billingAddress: pPrimaryAddress } : {}),
+      ...(pAddresses.length > 0 ? { addresses: pAddresses } : {}),
+      ...(Object.keys(mergedFiscal).length > 0 ? { fiscalData: mergedFiscal } : {}),
     },
     create: {
       shopifyId,
@@ -116,191 +266,116 @@ export async function processCustomerSync(customerPayload: any) {
       firstName: customerPayload.first_name || null,
       lastName: customerPayload.last_name || null,
       phone: customerPayload.phone || null,
-      billingAddress: pPrimaryAddress,
+      billingAddress: pPrimaryAddress || {},
       addresses: pAddresses,
-      fiscalData: pFiscalData,
-    }
+      fiscalData: mergedFiscal,
+    },
   });
 
-  let isUpdate = !!shopifyRecord.zucchettiArcId;
+  const existingQueue = await prisma.zelZucchettiCustomerQueue.findUnique({ where: { shopifyId } });
 
-  if (isUpdate && shopifyRecord.zucchettiArcId) {
-    const queueRecord = await prisma.zelZucchettiCustomerQueue.findUnique({
-      where: { arcId: shopifyRecord.zucchettiArcId }
-    });
-    if (queueRecord && queueRecord.status === 'ERROR') {
-      const payloadStr = JSON.stringify(queueRecord.xmlPayload);
-      if (payloadStr.includes('Add_ADHOC_CONTI')) {
-        isUpdate = false;
-      }
+  // 2. Update vs Add (parità V1): se la creazione precedente è fallita in Add, si ritenta in Add
+  let isUpdate = Boolean(shopifyRecord.zucchettiArcId) || existingQueue?.status === 'SYNCED';
+  if (isUpdate && existingQueue && existingQueue.status === 'ERROR') {
+    if (JSON.stringify(existingQueue.xmlPayload).includes('Add_ADHOC_CONTI')) {
+      isUpdate = false;
     }
   }
 
-  const addresses = (shopifyRecord.addresses as any[]) || [];
-  let primaryAddress = shopifyRecord.billingAddress as any;
-  
-  if (!primaryAddress && addresses.length > 0) {
-    primaryAddress = addresses[0];
+  // ⚠️ REGOLA BUSINESS (V1): solo i clienti che hanno acquistato entrano in Zucchetti
+  if (!isUpdate) {
+    const hasOrder = await prisma.zelShopifyOrder.findFirst({
+      where: { shopifyCustomerId: shopifyId },
+      select: { shopifyOrderId: true },
+    });
+    if (!hasOrder) {
+      logger.info(`ℹ️ Mapper Engine: Cliente ${shopifyId} senza ordini — non entra in Zucchetti.`);
+      return;
+    }
   }
-  
-  if (!primaryAddress || !primaryAddress.address1 || !primaryAddress.city || !primaryAddress.zip) {
+
+  // Riusa sempre lo stesso codice ARC per lo stesso cliente (evita anagrafiche orfane in caso di retry)
+  const targetArcId = shopifyRecord.zucchettiArcId || existingQueue?.arcId || (await generateNextArcId());
+
+  const tasks = buildCustomerZucchettiTasks(
+    {
+      shopifyId,
+      email: shopifyRecord.email,
+      phone: shopifyRecord.phone,
+      firstName: shopifyRecord.firstName,
+      lastName: shopifyRecord.lastName,
+      billingAddress: shopifyRecord.billingAddress,
+      addresses: (shopifyRecord.addresses as any[]) || [],
+      fiscalData: shopifyRecord.fiscalData as any,
+    },
+    targetArcId,
+    isUpdate
+  );
+
+  if (!tasks) {
     logger.warn(`⚠️ Mapper Engine: Shopify ID ${shopifyId} senza indirizzo completo. Impossibile promuovere in Zucchetti.`);
     return;
   }
 
-  const fiscalData = (shopifyRecord.fiscalData || {}) as any;
-  const pIva = fiscalData.pIva || '';
-  const cFiscale = fiscalData.cFiscale || '';
-  const sdi = fiscalData.sdi || '';
-  const pec = fiscalData.pec || '';
-
-  let anforgiu = '';
-  if (pIva) {
-    if (primaryAddress.company) {
-      anforgiu = "SRL";
-    } else {
-      anforgiu = "IND";
-    }
-  } else {
-    anforgiu = "PER";
+  if (existingQueue && existingQueue.arcId !== targetArcId) {
+    // La PK della coda è arcId: allinea il record esistente al codice definitivo
+    await prisma.zelZucchettiCustomerQueue.delete({ where: { shopifyId } });
   }
-
-  const nome = primaryAddress.first_name || shopifyRecord.firstName || '';
-  const cognome = primaryAddress.last_name || shopifyRecord.lastName || '';
-  const descrizione = (primaryAddress.company || '').trim() || `${cognome} ${nome}`.trim() || shopifyRecord.email || 'Cliente';
-  const descrizioneMax60 = descrizione.substring(0, 60);
-  
-  const targetArcId = shopifyRecord.zucchettiArcId || await generateNextArcId();
-
-  const adhocContiObj: any = {
-    COCODICE: targetArcId,
-    ANCODMAS: '01030201',
-    ANDENOMI: descrizioneMax60,
-    ANINDIRI: (primaryAddress.address1 || '').substring(0, 60),
-    ANCAP: (primaryAddress.zip || '').substring(0, 5),
-    ANLOCALI: (primaryAddress.city || '').substring(0, 50),
-    ANPROVIN: (primaryAddress.province_code || 'EE').substring(0, 2),
-    ANCODNAZ: (primaryAddress.country_code || 'IT').substring(0, 4),
-    ANDATNAS: '',
-    ANPIVA: pIva.substring(0, 16),
-    ANCODFIS: cFiscale.substring(0, 16),
-    ANFORGIU: anforgiu,
-    ANCATEG: 'CLIBE',
-    ANTIPCON: 'C',
-    CODATAPE: new Date().toISOString().split('T')[0].replace(/-/g, ''),
-    USEMAPPINGDIRECT: 'N'
-  };
-
-  if (sdi) adhocContiObj.CDFATTEL = sdi.substring(0, 7);
-  if (pec) adhocContiObj.IDPEC = pec.substring(0, 100);
-
-  const adhocAnagEstese: any = {
-    AECODICE: targetArcId,
-    AEMASTRO: '01030201',
-    AENOME: nome.substring(0, 50),
-    AECOGNOM: cognome.substring(0, 50),
-    AEEMAIL: (shopifyRecord.email || '').substring(0, 100),
-    AETELEF1: (shopifyRecord.phone || '').substring(0, 20),
-    USEMAPPINGDIRECT: 'N'
-  };
-
-  const xmlContiObj: any = {
-    AHR_REQUEST: {
-      AHR_REQUEST_d: { AHR_REQUEST_LOGIN: 'SERVLET' }
-    }
-  };
-  const xmlAnagEsteseObj: any = {
-    AHR_REQUEST: {
-      AHR_REQUEST_d: { AHR_REQUEST_LOGIN: 'SERVLET' }
-    }
-  };
-
-  if (isUpdate) {
-    xmlContiObj.AHR_REQUEST.Upd_ADHOC_CONTI = { Upd_ADHOC_CONTI_d: adhocContiObj };
-    xmlAnagEsteseObj.AHR_REQUEST.Upd_ADHOC_ANAGESTESE = { Upd_ADHOC_ANAGESTESE_d: adhocAnagEstese };
-  } else {
-    xmlContiObj.AHR_REQUEST.Add_ADHOC_CONTI = { Add_ADHOC_CONTI_d: { DescriNoZoom: descrizioneMax60, ...adhocContiObj } };
-    xmlAnagEsteseObj.AHR_REQUEST.Add_ADHOC_ANAGESTESE = { Add_ADHOC_ANAGESTESE_d: adhocAnagEstese };
-  }
-
-  const xmlConti = xmlBuilder.build(xmlContiObj);
-  const xmlAnagEstese = xmlBuilder.build(xmlAnagEsteseObj);
-
-  // Salvataggio nel DB locale PENDING (si usa un oggettone misto per storico)
-  const fullPayload = { conti: xmlContiObj, anagEstese: xmlAnagEsteseObj };
   await prisma.zelZucchettiCustomerQueue.upsert({
     where: { shopifyId },
-    update: { arcId: targetArcId, xmlPayload: fullPayload, status: 'PENDING', updatedAt: new Date() },
-    create: { shopifyId, arcId: targetArcId, xmlPayload: fullPayload, status: 'PENDING' }
+    update: { arcId: targetArcId, xmlPayload: tasks as any, status: 'PENDING', updatedAt: new Date() },
+    create: { shopifyId, arcId: targetArcId, xmlPayload: tasks as any, status: 'PENDING' },
   });
 
   try {
-    if (!env.ENABLE_GLOBAL_WRITES) {
-      logger.warn(`⚠️ ENABLE_GLOBAL_WRITES è false. Bypass invio anagrafica cliente a Zucchetti per sicurezza.`);
-      logger.debug(`[Dry-Run] Pipeline Multi-Company saltata.`);
-    } else {
-      await zucchettiAuth.withToken(async (token) => {
-        // ============================================
-        // STEP 1: Creazione base in Izzo Distrib (A0002)
-        // ============================================
-        await zucchettiUpsert(token, 'ADHOC_CONTI', xmlConti, 'A0002', targetArcId);
-        logger.info(`✅ [${targetArcId}] Cliente creato su A0002. Attesa 2s...`);
-        await new Promise(resolve => setTimeout(resolve, 2000));
+    const contiTask = tasks.find((t) => t.action === 'ADHOC_CONTI')!;
+    const sediTasks = tasks.filter((t) => t.action !== 'ADHOC_CONTI');
 
-        // ============================================
-        // STEP 2: Estrazione Ancompanyid da A0002
-        // ============================================
-        const qRes = await zucchettiClient.query('zzna_clienti', { Ancodice: targetArcId }, 'A0002', { silent: true });
-        let companyId = '';
+    // STEP 1: ADHOC_CONTI su A0002 (token A0002, flusso 00004)
+    await zucchettiUpsert('ADHOC_CONTI', contiTask.payload, 'A0002', targetArcId);
+    logger.info(`✅ [${targetArcId}] Cliente creato/aggiornato su A0002.`);
 
-        if (qRes && typeof qRes === 'object') {
-          const parsed = qRes as any;
-          const list = parsed.dataset || parsed.data || parsed.zzna_clienti || (Array.isArray(parsed) ? parsed : [parsed]);
-          const records = Array.isArray(list) ? list : (list ? [list] : []);
-          if (records.length > 0) companyId = records[0].Ancompanyid || records[0].ANCOMPANYID || records[0].ancompanyid;
-        }
-
-        if (!companyId) {
-          throw new Error(`Impossibile estrarre Ancompanyid da A0002 per ${targetArcId}.`);
-        }
-        logger.info(`✅ [${targetArcId}] CompanyId estratto: ${companyId}. Scrittura AnagEstese su A0002...`);
-
-        await zucchettiUpsert(token, 'ADHOC_ANAGESTESE', xmlAnagEstese, 'A0002', targetArcId);
-
-        // ============================================
-        // STEP 3: Scrittura in Izzo Software (A0001)
-        // ============================================
-        // A0001 richiede sempre applicationId="00009" e ANCATCON="CLIBE"
-        const xmlContiA0001 = xmlConti.replace(/applicationId="[^"]+"/, 'applicationId="00009"').replace(/ANCATCON="[^"]+"/, 'ANCATCON="CLIBE"');
-        await zucchettiUpsert(token, 'ADHOC_CONTI', xmlContiA0001, 'A0001', targetArcId);
-        logger.info(`✅ [${targetArcId}] Multi-Company completato su A0001 per ADHOC_CONTI!`);
-
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        await zucchettiUpsert(token, 'ADHOC_ANAGESTESE', xmlAnagEstese, 'A0001', targetArcId);
-        logger.info(`✅ [${targetArcId}] Multi-Company completato su A0001 per ADHOC_ANAGESTESE!`);
-      });
+    // STEP 2: Sedi Diverse su A0002 con Ancompanyid reale
+    if (sediTasks.length > 0) {
+      await sleep(2000);
+      const companyIdA0002 = await extractCompanyId(targetArcId, 'A0002');
+      if (!companyIdA0002) {
+        throw new Error(`Impossibile estrarre Ancompanyid da A0002 per ${targetArcId} (zzna_clienti).`);
+      }
+      for (const task of sediTasks) {
+        await zucchettiUpsert(task.action, injectCompanyIdIntoTask(task, companyIdA0002), 'A0002', targetArcId);
+      }
     }
 
-    await prisma.zelShopifyCustomer.update({
-      where: { shopifyId },
-      data: { zucchettiArcId: targetArcId }
-    });
+    // STEP 3: ADHOC_CONTI su A0001 (token A0001 separato, flusso 00009, ANCATCON CLIBE)
+    await zucchettiUpsert('ADHOC_CONTI', toA0001Payload(contiTask), 'A0001', targetArcId);
+    logger.info(`✅ [${targetArcId}] Multi-Company completato su A0001 per ADHOC_CONTI.`);
 
+    if (sediTasks.length > 0) {
+      await sleep(2000);
+      const companyIdA0001 = await extractCompanyId(targetArcId, 'A0001');
+      if (!companyIdA0001) {
+        logger.warn(`⚠️ [${targetArcId}] Impossibile estrarre Ancompanyid da A0001. Sedi Diverse saltate per A0001.`);
+      } else {
+        for (const task of sediTasks) {
+          const a0001Task = { ...task, payload: toA0001Payload(task) };
+          await zucchettiUpsert(task.action, injectCompanyIdIntoTask(a0001Task, companyIdA0001), 'A0001', targetArcId);
+        }
+      }
+    }
+
+    await prisma.zelShopifyCustomer.update({ where: { shopifyId }, data: { zucchettiArcId: targetArcId } });
     await prisma.zelZucchettiCustomerQueue.update({
       where: { shopifyId },
-      data: { status: 'SYNCED', updatedAt: new Date(), lastError: null }
+      data: { status: 'SYNCED', updatedAt: new Date(), lastError: null },
     });
-
     logger.info(`✅ Mapper Engine: Cliente ${shopifyId} sincronizzato (Multi-Company) in Zucchetti con ID: ${targetArcId}`);
   } catch (err: any) {
     logger.error(`❌ Mapper Engine: Errore Zucchetti per ${shopifyId} — ${err.message}`);
-    
     await prisma.zelZucchettiCustomerQueue.update({
       where: { shopifyId },
-      data: { status: 'ERROR', lastError: err.message, updatedAt: new Date() }
+      data: { status: 'ERROR', lastError: err.message, attempts: { increment: 1 }, updatedAt: new Date() },
     });
-    
     throw err;
   }
 }
-

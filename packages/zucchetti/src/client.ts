@@ -49,7 +49,130 @@ export const xmlBuilder = new XMLBuilder({
   suppressEmptyNode: true,
 });
 
+/**
+ * Builder XML ad ATTRIBUTI per i Business Object REST V3.6 (parità 1:1 con V1 `zucchettiClient.buildXml`):
+ * `<BO xmlns:xsi=".." ConsolidationDate="01-01-1900" applicationId="00004|00009"><Add_BO a="..".../></BO>`.
+ * I campi devono essere passati con prefisso `@_` (es. `{ '@_ANCODICE_K': 'ARC000001A' }`).
+ */
+const boAttributeXmlBuilder = new XMLBuilder({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  format: true,
+});
+
+export type ZucchettiCompany = 'A0001' | 'A0002';
+
+export function resolveBoApplicationId(company?: string): string {
+  return company === 'A0001' ? '00009' : env.ZUCCHETTI_APPLICATION_ID || '00004';
+}
+
+export function buildBoXml(
+  businessObject: string,
+  operation: 'Add' | 'Update' | string,
+  fields: Record<string, string>,
+  targetCompany?: string
+): string {
+  const obj = {
+    [businessObject]: {
+      '@_xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+      '@_ConsolidationDate': '01-01-1900',
+      '@_applicationId': resolveBoApplicationId(targetCompany),
+      [`${operation}_${businessObject}`]: fields,
+    },
+  };
+  return boAttributeXmlBuilder.build(obj);
+}
+
+export interface ZucchettiBoImportResult {
+  success: boolean;
+  businessObject: string;
+  company: string;
+  applicationId: string;
+  log: string;
+  dryRun: boolean;
+}
+
+type ZucchettiFetchFn = (url: string, options: RequestInit) => Promise<Response>;
+let zucchettiImportFetch: ZucchettiFetchFn = (url, options) => zFetch(url, options);
+
+/** Solo per unit test: sostituisce il trasporto HTTP degli import BO (ripristinare con `null`). */
+export function __setZucchettiImportFetchForTests(fn: ZucchettiFetchFn | null): void {
+  zucchettiImportFetch = fn ?? ((url, options) => zFetch(url, options));
+}
+
+function isGlobalWritesEnabledNow(): boolean {
+  const raw = process.env.ENABLE_GLOBAL_WRITES;
+  if (raw !== undefined) {
+    const normalized = String(raw).trim().toLowerCase();
+    return normalized === 'true' || normalized === '1';
+  }
+  return Boolean(env.ENABLE_GLOBAL_WRITES);
+}
+
 export class ZucchettiClientService {
+  /**
+   * P0-01 — Import REST Business Object Zucchetti AHRW V3.6 (parità V1 `client.ts:139-209`):
+   * `POST ${ZUCCHETTI_BASE_URL}/api/<00004|00009>/<BO>` con form `data=<xml>` e header `authorization: <token>`.
+   * - Token SEPARATO per azienda (`withToken(..., company)`): A0002 → flusso 00004, A0001 → flusso 00009.
+   * - Risposta JSON `{ responseStatus.message, responseData.result (Base64) }` analizzata con
+   *   `decodeZucchettiBoResponse` (`GenericResult="ko"`, `Errors: >0`, eccezioni) → `ZucchettiImportError`.
+   * - Guardia `ENABLE_GLOBAL_WRITES` (Dry-Run: nessuna chiamata di rete, nemmeno getToken).
+   */
+  async importBusinessObject(
+    businessObject: string,
+    xmlData: string,
+    company: ZucchettiCompany
+  ): Promise<ZucchettiBoImportResult> {
+    const applicationId = resolveBoApplicationId(company);
+    if (!isGlobalWritesEnabledNow()) {
+      logger.warn(
+        `🛡️ [DRY-RUN ZUCCHETTI] importBusinessObject ${businessObject} (${company}/${applicationId}) bloccato: ENABLE_GLOBAL_WRITES=false`
+      );
+      return { success: true, businessObject, company, applicationId, log: 'DRY-RUN', dryRun: true };
+    }
+
+    const { zucchettiAuth } = await import('./auth.js');
+    const { decodeZucchettiBoResponse } = await import('./boClientV36.js');
+
+    return zucchettiAuth.withToken(async (token) => {
+      const url = `${env.ZUCCHETTI_BASE_URL}/api/${applicationId}/${businessObject}`;
+      logger.info(`📤 Import Zucchetti BO ${businessObject} su ${company} (flusso ${applicationId})`);
+
+      const formData = new URLSearchParams();
+      formData.set('data', xmlData);
+
+      const response = await zucchettiImportFetch(url, {
+        method: 'POST',
+        headers: {
+          authorization: token,
+          'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+        },
+        body: formData.toString(),
+      });
+
+      const rawBody = await response.text();
+      if (!response.ok) {
+        logger.error(`❌ Import Zucchetti ${businessObject} (${company}) HTTP ${response.status}: ${rawBody.substring(0, 500)}`);
+        throw new ZucchettiImportError(`Import Zucchetti ${businessObject} fallito: HTTP ${response.status}`, rawBody);
+      }
+
+      const decoded = decodeZucchettiBoResponse(rawBody);
+      if (!decoded.ok) {
+        logger.error(`❌ Import Zucchetti ${businessObject} (${company}) KO: ${decoded.errorMessage}`);
+        throw new ZucchettiImportError(
+          `Import Zucchetti ${businessObject}: ${decoded.errorMessage || 'errore sconosciuto'}`,
+          decoded.decodedLog
+        );
+      }
+
+      logger.info(`✅ Import Zucchetti ${businessObject} su ${company} completato.`);
+      return { success: true, businessObject, company, applicationId, log: decoded.decodedLog, dryRun: false };
+    }, company);
+  }
+
+  /**
+   * @deprecated Endpoint legacy `/api/importData` NON esiste su AHRW V3.6: usare `importBusinessObject()`.
+   */
   async importData(token: string, xmlPayload: string, instance: string = 'SERVLET'): Promise<string> {
     if (!env.ENABLE_GLOBAL_WRITES) {
       logger.warn(`🛡️ [ZUCCHETTI SDK] importData bloccato da regola di sicurezza globale.`);
@@ -107,7 +230,7 @@ export class ZucchettiClientService {
       throw new Error(`Invalid URL: ${rawUrl}`);
     }
 
-    url.searchParams.set('sp_company', company || env.ZUCCHETTI_SP_COMPANY_ISI || env.ZUCCHETTI_SP_COMPANY);
+    url.searchParams.set('sp_company', company || env.ZUCCHETTI_SP_COMPANY || 'A0002');
 
     for (const [key, value] of Object.entries(params)) {
       url.searchParams.set(key, value);
