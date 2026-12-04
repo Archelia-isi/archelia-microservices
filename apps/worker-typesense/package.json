@@ -13,7 +13,7 @@
     "@archelia/core": "*",
     "@archelia/database": "*",
     "@archelia/typesense": "*",
-    "bullmq": "^4.14.3"
+    "bullmq": "^5.34.4"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

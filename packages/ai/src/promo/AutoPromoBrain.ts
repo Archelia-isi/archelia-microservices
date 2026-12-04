@@ -97,6 +97,48 @@ const CREATE_METAOBJECT = `
   }
 `;
 
+const DELETE_METAOBJECT = `
+  mutation metaobjectDelete($id: ID!) {
+    metaobjectDelete(id: $id) {
+      deletedId
+      userErrors { field message }
+    }
+  }
+`;
+
+/**
+ * Rollback P1-01: se la creazione dello sconto nativo `DiscountAutomaticBasic` fallisce dopo aver
+ * creato il Metaobject promo, elimina il Metaobject per non lasciare sul sito un banner "-X%"
+ * senza sconto reale applicato al carrello (bug storico V1 dei Flash orfani).
+ * Non lancia mai: l'esito viene solo loggato. Restituisce true se il rollback è andato a buon fine.
+ */
+export async function rollbackOrphanPromoMetaobject(
+  moId: string,
+  context: string,
+  gqlFn: (query: string, variables?: any) => Promise<any> = gql
+): Promise<boolean> {
+  if (!moId || moId.includes('dryrun-')) return false;
+  try {
+    const res = await gqlFn(DELETE_METAOBJECT, { id: moId });
+    const userErrors = (res?.metaobjectDelete?.userErrors || []).filter(
+      (e: any) => !String(e?.message || '').toLowerCase().includes('does not exist')
+    );
+    if (userErrors.length > 0) {
+      throw new Error(JSON.stringify(userErrors));
+    }
+    logger.warn(`↩️ Rollback Metaobject orfano ${moId} (${context}) eseguito: sconto nativo non creato.`, {
+      module: 'ai-promo',
+    });
+    return true;
+  } catch (rollbackErr: any) {
+    logger.error(
+      `❌ Rollback Metaobject ${moId} (${context}) FALLITO: ${rollbackErr?.message || rollbackErr}. Eliminarlo manualmente da PromoAutoApp.`,
+      { module: 'ai-promo' }
+    );
+    return false;
+  }
+}
+
 function getRandomItem(arr: any[]) {
   if (!arr || arr.length === 0) return '';
   return arr[Math.floor(Math.random() * arr.length)];
@@ -681,6 +723,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
 
       const moId = moResponse?.metaobjectCreate?.metaobject?.id;
       if (moId) {
+        let discountCreated = false;
         try {
           const sAt = getItalyISOStringForHour(0, isManualToday);
           const eAt = getItalyEndOfDayISOString(isManualToday);
@@ -693,6 +736,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
             percentage: pct,
             productGids: gids,
           });
+          discountCreated = true;
 
           if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
             await prisma.aiPromoEvent.create({
@@ -712,6 +756,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
           logger.error(`Fallita schedulazione Sconto Nativo o DB per Daily Deal: ${e.message}`, {
             module: 'ai-promo',
           });
+          if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Daily Deal');
         }
       }
     }
@@ -798,6 +843,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
 
         const moId = moResponse?.metaobjectCreate?.metaobject?.id;
         if (moId) {
+          let discountCreated = false;
           try {
             const pct = flashDealDiscount / 100;
             await shopifyDiscountService.createAutomaticBasicDiscount({
@@ -808,6 +854,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
               percentage: pct,
               productGids: [prodGid],
             });
+            discountCreated = true;
 
             if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
               await prisma.aiPromoEvent.create({
@@ -827,6 +874,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
             logger.error(`Fallita schedulazione Sconto Nativo o DB per Flash Deal: ${e.message}`, {
               module: 'ai-promo',
             });
+            if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Flash Deal');
           }
         }
       }
@@ -936,6 +984,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
 
         const moId = moResponse?.metaobjectCreate?.metaobject?.id;
         if (moId) {
+          let discountCreated = false;
           try {
             const pct = standardHourlyDiscount / 100;
             await shopifyDiscountService.createAutomaticBasicDiscount({
@@ -946,6 +995,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
               percentage: pct,
               productGids: [prodGid],
             });
+            discountCreated = true;
 
             if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
               await prisma.aiPromoEvent.create({
@@ -966,6 +1016,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
               `Fallita schedulazione Sconto Nativo o DB per Standard Hourly Deal: ${e.message}`,
               { module: 'ai-promo' }
             );
+            if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Standard Hourly Deal');
           }
         }
       }
@@ -1047,6 +1098,7 @@ export async function triggerImmediateFlashDeal() {
 
   const moId = moResponse?.metaobjectCreate?.metaobject?.id;
   if (moId) {
+    let discountCreated = false;
     try {
       const pct = flashDealDiscount / 100;
       await shopifyDiscountService.createAutomaticBasicDiscount({
@@ -1057,6 +1109,7 @@ export async function triggerImmediateFlashDeal() {
         percentage: pct,
         productGids: [prod.shopifyId],
       });
+      discountCreated = true;
 
       if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
         await prisma.aiPromoEvent.create({
@@ -1076,6 +1129,7 @@ export async function triggerImmediateFlashDeal() {
       logger.error(`Fallita schedulazione Sconto Nativo o DB per Test Flash Deal: ${e.message}`, {
         module: 'ai-promo',
       });
+      if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Test Flash Deal');
     }
   }
 

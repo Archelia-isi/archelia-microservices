@@ -14,12 +14,12 @@ const typesenseQueue = new Queue('typesense-commands', { connection: redis as an
 
 const ROME_TIMEZONE = 'Europe/Rome';
 
-type JobMapping = { queue: Queue, command: string, legacyCommands?: string[], label: string, isManualOnly?: boolean, defaultInterval?: number, defaultUnit?: string, storeType?: string, baseId?: string };
+type JobMapping = { queue: Queue, command: string, legacyCommands?: string[], repeatJobId?: string, label: string, isManualOnly?: boolean, defaultInterval?: number, defaultUnit?: string, storeType?: string, baseId?: string };
 
 const JOB_MAPPINGS: Record<string, JobMapping> = {
   'elmark-auto-listini': { queue: zucchettiListiniQueue, command: 'AUTO_SYNC_ELMARK_PRICES', label: '⚡ Aggiornamento Automatico Prezzi Elmark → Zucchetti', defaultInterval: 1, defaultUnit: 'days' },
   'sync-mid-zuc': { queue: zucchettiQueue, command: 'IMPORT_PRODUCTS', label: '📥 Import Prodotti Zucchetti', defaultInterval: 1, defaultUnit: 'days' },
-  'sync-promo': { queue: promoQueue, command: 'CLEANUP_EXPIRED_PROMOS', label: '🧹 Pulizia Promozioni', defaultInterval: 24, defaultUnit: 'hours' },
+  'sync-promo': { queue: promoQueue, command: 'CLEANUP_EXPIRED_PROMOS', repeatJobId: 'nightly-expired-promos-cleanup-cron', label: '🧹 Pulizia Promozioni', defaultInterval: 24, defaultUnit: 'hours' },
   'sync-mid-zuc-stock': { queue: zucchettiQueue, command: 'SYNC_INVENTORY', label: '📦 Sync Giacenze', defaultInterval: 30, defaultUnit: 'minutes' },
   'sync-mid-zuc-price': { queue: zucchettiQueue, command: 'SYNC_PRICING', label: '💰 Sync Prezzi', defaultInterval: 3, defaultUnit: 'days' },
   'sync-images': { queue: zucchettiQueue, command: 'SYNC_IMAGES', label: '📸 Sync Immagini', defaultInterval: 24, defaultUnit: 'hours' },
@@ -133,7 +133,10 @@ async function applyJobSchedule(jobId: string, config: any) {
     await mapping.queue.add(
       mapping.command,
       { command: mapping.command, source: 'scheduler', storeType: mapping.storeType || 'RETAIL' },
-      { repeat: { pattern: cronPattern, tz: ROME_TIMEZONE } }
+      {
+        repeat: { pattern: cronPattern, tz: ROME_TIMEZONE },
+        ...(mapping.repeatJobId ? { jobId: mapping.repeatJobId } : {}),
+      }
     );
     log.info(`⏰ Schedulato ${jobId} (${mapping.command}) con cron "${cronPattern}" (${ROME_TIMEZONE})`, { module: 'api-gateway:scheduler' });
   }

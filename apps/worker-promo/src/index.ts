@@ -592,16 +592,32 @@ export async function setupCronJobs(promoQueue: Queue): Promise<void> {
     typeof promoQueue.removeRepeatableByKey === 'function'
   ) {
     try {
-      const expectedByJobName = new Map<string, { pattern: string; tz: string }>(
-        Object.values(PROMO_WORKER_CRON_SCHEDULES).map((c) => [c.jobName, { pattern: c.pattern, tz: c.tz }])
+      const expectedByJobName = new Map<string, { pattern: string; tz: string; jobId: string }>(
+        Object.values(PROMO_WORKER_CRON_SCHEDULES).map((c) => [
+          c.jobName,
+          { pattern: c.pattern, tz: c.tz, jobId: c.jobId },
+        ])
       );
       const existingRepeatables = await promoQueue.getRepeatableJobs();
+      // BullMQ v5 restituisce `key` come hash MD5 e `id` undefined: non è possibile riconoscere il jobId dalla chiave.
+      // Regola deterministica: se per uno dei 4 cron esiste più di un repeatable (es. copia api-gateway senza jobId)
+      // oppure pattern/tz non coincidono, li rimuoviamo tutti e li ricreiamo sotto con il jobId canonico.
+      const countByName = new Map<string, number>();
+      for (const rj of existingRepeatables) {
+        countByName.set(rj.name, (countByName.get(rj.name) || 0) + 1);
+      }
       for (const rj of existingRepeatables) {
         const expected = expectedByJobName.get(rj.name);
-        if (expected && (rj.tz !== expected.tz || rj.pattern !== expected.pattern)) {
+        if (
+          expected &&
+          (rj.tz !== expected.tz ||
+            rj.pattern !== expected.pattern ||
+            (rj.id != null && rj.id !== expected.jobId) ||
+            (countByName.get(rj.name) || 0) > 1)
+        ) {
           await promoQueue.removeRepeatableByKey(rj.key);
           log.info(
-            `🧹 Rimosso repeatable legacy duplicato su shopify-promo: ${rj.name} (${rj.pattern} tz=${rj.tz || 'UTC'})`,
+            `🧹 Rimosso repeatable legacy duplicato su shopify-promo: ${rj.name} (${rj.pattern} tz=${rj.tz || 'UTC'} key=${rj.key})`,
             { module: 'worker-promo' }
           );
         }

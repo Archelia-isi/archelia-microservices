@@ -7,6 +7,7 @@ import {
   getItalyISOStringForHour,
   getItalyTargetDateString,
   normalizeAutoPromoProductGid,
+  rollbackOrphanPromoMetaobject,
 } from '../promo/AutoPromoBrain.js';
 import { runGeminiSupervisor } from '../promo/GeminiSupervisor.js';
 
@@ -98,5 +99,39 @@ describe('AutoPromoBrain & GeminiSupervisor Parity', () => {
     assert.equal(res.success, true);
     assert.deepEqual(res.prioritySkus, ['BETA.900', 'ELM.404']);
     assert.deepEqual(savedSkus, ['BETA.900', 'ELM.404']);
+  });
+
+  it('P1-01: rollbackOrphanPromoMetaobject elimina il Metaobject quando lo sconto nativo fallisce', async () => {
+    const calls: Array<{ query: string; variables: any }> = [];
+    const ok = await rollbackOrphanPromoMetaobject('gid://shopify/Metaobject/123', 'Flash Deal', async (query, variables) => {
+      calls.push({ query, variables });
+      return { metaobjectDelete: { deletedId: variables.id, userErrors: [] } };
+    });
+    assert.equal(ok, true);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].query, /metaobjectDelete/);
+    assert.deepEqual(calls[0].variables, { id: 'gid://shopify/Metaobject/123' });
+  });
+
+  it('P1-01: rollbackOrphanPromoMetaobject ignora gli id dry-run, tollera "does not exist" e non lancia mai', async () => {
+    let called = 0;
+    const fn = async () => { called++; return {}; };
+    assert.equal(await rollbackOrphanPromoMetaobject('gid://shopify/Metaobject/dryrun-1', 'x', fn), false);
+    assert.equal(called, 0);
+
+    const notExists = await rollbackOrphanPromoMetaobject('gid://shopify/Metaobject/9', 'x', async () => ({
+      metaobjectDelete: { deletedId: null, userErrors: [{ field: ['id'], message: 'Record does not exist' }] },
+    }));
+    assert.equal(notExists, true);
+
+    const failing = await rollbackOrphanPromoMetaobject('gid://shopify/Metaobject/10', 'x', async () => {
+      throw new Error('network down');
+    });
+    assert.equal(failing, false);
+
+    const userErr = await rollbackOrphanPromoMetaobject('gid://shopify/Metaobject/11', 'x', async () => ({
+      metaobjectDelete: { deletedId: null, userErrors: [{ field: ['id'], message: 'Access denied' }] },
+    }));
+    assert.equal(userErr, false);
   });
 });

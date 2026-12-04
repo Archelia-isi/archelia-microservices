@@ -141,4 +141,26 @@ describe('worker-promo AutoPromo Parity Dispatcher & Crons', () => {
       'nightly-gemini-supervisor-cron'
     );
   });
+
+  it('P1-07: setupCronJobs rimuove i duplicati CLEANUP_EXPIRED_PROMOS (chiavi hash BullMQ v5) e i legacy UTC, preservando i cron sani', async () => {
+    const removed: string[] = [];
+    const fakeQueue = {
+      getRepeatableJobs: async () => [
+        { key: 'h1', name: 'CLEANUP_EXPIRED_PROMOS', id: undefined, pattern: '30 0 * * *', tz: 'Europe/Rome' },
+        { key: 'h2', name: 'CLEANUP_EXPIRED_PROMOS', id: undefined, pattern: '30 0 * * *', tz: 'Europe/Rome' },
+        { key: 'h3', name: 'RUN_AUTO_PROMO_BRAIN', id: undefined, pattern: '0 1 * * *', tz: null },
+        { key: 'h4', name: 'RUN_AUTO_PROMO_BRAIN', id: undefined, pattern: '0 1 * * *', tz: 'Europe/Rome' },
+        { key: 'h5', name: 'PROCESS_VARIANT_PROMO_LOCKS', id: undefined, pattern: '*/5 * * * *', tz: 'Europe/Rome' },
+        { key: 'h6', name: 'RUN_GEMINI_SUPERVISOR', id: undefined, pattern: '0 0 * * *', tz: 'Europe/Rome' },
+      ],
+      removeRepeatableByKey: async (key: string) => {
+        removed.push(key);
+        return true;
+      },
+      add: async () => undefined,
+    } as any;
+
+    await setupCronJobs(fakeQueue);
+    assert.deepEqual(removed.sort(), ['h1', 'h2', 'h3', 'h4']);
+  });
 });
