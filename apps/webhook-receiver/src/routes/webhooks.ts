@@ -6,7 +6,36 @@ import {
   shopifyOrdersQueue,
   shopifyCustomersQueue,
   shopifyTrackingQueue,
+  shopifyPromoQueue,
 } from '@archelia/core';
+
+/**
+ * Accoda un job `SYNC_AUTO_PROMO_STATE` con debounce a bucket di 5 secondi (`delay: 5000`),
+ * replicando in chiave distribuita BullMQ il comportamento `scheduleAutoPromoSync()` (5s) di V1:
+ * - Eventi multipli nello stesso bucket di 5s condividono lo stesso `jobId` (coalescenza automatica);
+ * - Un ordine che arriva mentre un sync precedente è già `active` cade in un nuovo bucket e schedula un follow-up 5s dopo.
+ */
+export async function enqueueDebouncedAutoPromoSync(trigger: string): Promise<void> {
+  const bucket = Math.floor(Date.now() / 5000);
+  const jobId = `auto-promo-sync-${bucket}`;
+  try {
+    await shopifyPromoQueue.add(
+      'SYNC_AUTO_PROMO_STATE',
+      { trigger, requestedAt: new Date().toISOString() },
+      {
+        delay: 5000,
+        jobId,
+        removeOnComplete: true,
+        removeOnFail: 100,
+      }
+    );
+  } catch (err: any) {
+    log.warn(
+      `Impossibile accodare SYNC_AUTO_PROMO_STATE (${trigger}): ${err?.message || String(err)}`,
+      { module: 'webhook-receiver' }
+    );
+  }
+}
 
 const BROWSER_SPY_NAMES = ['custom_cart_spy', 'custom_browse_spy', 'analytics_spy'] as const;
 type BrowserSpyName = (typeof BROWSER_SPY_NAMES)[number];
@@ -171,21 +200,30 @@ export async function shopifyWebhooksRoutes(app: FastifyInstance) {
   // --- Metaobjects (General purpose updates + Hard Delete sconti/lock) ---
   app.post('/api/webhooks/shopify/metaobject-update', async (request, reply) => {
     const topic = getHeaderString(request.headers['x-shopify-topic']);
-    await shopifyTrackingQueue.add('metaobject-update', {
-      topic,
-      payload: request.body,
-    });
+    await Promise.all([
+      shopifyTrackingQueue.add('metaobject-update', {
+        topic,
+        payload: request.body,
+      }),
+      enqueueDebouncedAutoPromoSync(`metaobject-update:${topic || 'unknown'}`),
+    ]);
     return reply.status(200).send({ success: true });
   });
 
-  // --- Orders (create + paid alias con deduplica su shopifyOrderId nel worker) ---
+  // --- Orders (create + paid alias con deduplica su shopifyOrderId nel worker + chiusura Flash Deal istantanea) ---
   app.post('/api/webhooks/shopify/orders/create', async (request, reply) => {
-    await shopifyOrdersQueue.add('order-create', request.body);
+    await Promise.all([
+      shopifyOrdersQueue.add('order-create', request.body),
+      enqueueDebouncedAutoPromoSync('orders/create'),
+    ]);
     return reply.status(200).send({ success: true });
   });
 
   app.post('/api/webhooks/shopify/orders/paid', async (request, reply) => {
-    await shopifyOrdersQueue.add('order-paid', request.body);
+    await Promise.all([
+      shopifyOrdersQueue.add('order-paid', request.body),
+      enqueueDebouncedAutoPromoSync('orders/paid'),
+    ]);
     return reply.status(200).send({ success: true });
   });
 

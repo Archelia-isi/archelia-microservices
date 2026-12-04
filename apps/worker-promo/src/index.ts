@@ -5,9 +5,11 @@ import {
   shopifyPromoService,
   shopifyDiscountService,
   variantPromoPriceService,
+  autoPromoLifecycleService,
   ShopifyPromoPayload,
+  SyncAutoPromoStateResult,
 } from '@archelia/shopify';
-import { runAiBrainCron, triggerImmediateFlashDeal } from '@archelia/ai';
+import { runAiBrainCron, triggerImmediateFlashDeal, runGeminiSupervisor } from '@archelia/ai';
 import { syncPromotionsToTypesense } from '@archelia/typesense';
 
 const ROME_TIMEZONE = 'Europe/Rome';
@@ -18,6 +20,12 @@ export const PROMO_WORKER_CRON_SCHEDULES = {
     pattern: '*/5 * * * *',
     tz: ROME_TIMEZONE,
     jobId: 'variant-promo-locks-lifecycle-cron',
+  },
+  NIGHTLY_GEMINI_SUPERVISOR: {
+    jobName: 'RUN_GEMINI_SUPERVISOR',
+    pattern: '0 0 * * *',
+    tz: ROME_TIMEZONE,
+    jobId: 'nightly-gemini-supervisor-cron',
   },
   NIGHTLY_EXPIRED_CLEANUP: {
     jobName: 'CLEANUP_EXPIRED_PROMOS',
@@ -345,10 +353,14 @@ export interface PromoWorkerDeps {
       errors: string[];
     }>;
   };
+  autoPromoLifecycleService?: {
+    syncAutoPromoState: () => Promise<SyncAutoPromoStateResult>;
+  };
   syncTypesensePromos: (trigger: string) => Promise<{ synced: number; failed: number }>;
   enqueueMarketingJob: (name: string, data: Record<string, any>) => Promise<any>;
   runAiBrain: (isManualToday: boolean) => Promise<any>;
   runFlashDeal: () => Promise<any>;
+  runGeminiSupervisor?: () => Promise<any>;
 }
 
 let activeMarketingQueue: Queue | null = null;
@@ -380,6 +392,7 @@ function createDefaultDeps(): PromoWorkerDeps {
     promoService: shopifyPromoService,
     discountService: shopifyDiscountService,
     variantPriceService: variantPromoPriceService,
+    autoPromoLifecycleService,
     syncTypesensePromos: runTypesensePromoSync,
     enqueueMarketingJob: async (name: string, data: Record<string, any>) => {
       if (activeMarketingQueue) {
@@ -389,6 +402,7 @@ function createDefaultDeps(): PromoWorkerDeps {
     },
     runAiBrain: runAiBrainCron,
     runFlashDeal: triggerImmediateFlashDeal,
+    runGeminiSupervisor,
   };
 }
 
@@ -400,6 +414,9 @@ export async function processPromoWorkerJob(
   jobData: any,
   deps: PromoWorkerDeps = createDefaultDeps()
 ): Promise<any> {
+  const lifecycleService = deps.autoPromoLifecycleService ?? autoPromoLifecycleService;
+  const supervisorRunner = deps.runGeminiSupervisor ?? runGeminiSupervisor;
+
   switch (jobName) {
     case 'CREATE_MANUAL_PROMO': {
       const incomingData = (jobData ?? {}) as Record<string, any>;
@@ -436,8 +453,12 @@ export async function processPromoWorkerJob(
       const metaobjectId = normalizeMetaobjectGid(jobData?.metaobjectId ?? jobData?.id);
 
       const result = await deps.promoService.deletePromo(metaobjectId);
+      // Se è stato eliminato un [FLASH] o un'offerta oraria attiva da UI, riconcilia subito orphan isFlashPromoLock e flash_deals_json
+      const autoPromoSync = deps.autoPromoLifecycleService
+        ? await deps.autoPromoLifecycleService.syncAutoPromoState()
+        : await lifecycleService.syncAutoPromoState();
       await deps.syncTypesensePromos('DELETE_MANUAL_PROMO');
-      return result;
+      return { ...result, autoPromoSync };
     }
 
     case 'ALIGN_DISCOUNTS_COMBINES_WITH': {
@@ -448,27 +469,68 @@ export async function processPromoWorkerJob(
 
     case 'PROCESS_VARIANT_PROMO_LOCKS': {
       const lockResult = await deps.variantPriceService.processScheduledAndExpiredLocks();
+      const autoPromoResult = await lifecycleService.syncAutoPromoState();
+
       log.info(
-        `⏱️ Lifecycle compare_at_price completato: activated=${lockResult.activated}, restored=${lockResult.restored}, affectedSkus=${lockResult.affectedSkus.length}`,
+        `⏱️ Lifecycle promo 5m completato: compareAt(activated=${lockResult.activated}, restored=${lockResult.restored}), autoPromo(expired=${autoPromoResult.expiredDeleted}, soldOut=${autoPromoResult.soldOutClosed}, flashLocks=${autoPromoResult.locksActivated}/${autoPromoResult.locksRestored}, metafield=${autoPromoResult.metafieldAction})`,
         { module: 'worker-promo' }
       );
 
-      if (lockResult.activated > 0 || lockResult.restored > 0 || jobData?.forceTypesenseSync === true) {
+      if (
+        lockResult.activated > 0 ||
+        lockResult.restored > 0 ||
+        autoPromoResult.hasChanges ||
+        jobData?.forceTypesenseSync === true
+      ) {
         await deps.syncTypesensePromos('PROCESS_VARIANT_PROMO_LOCKS');
       }
 
-      return lockResult;
+      return {
+        ...lockResult,
+        autoPromo: autoPromoResult,
+      };
+    }
+
+    case 'SYNC_AUTO_PROMO_STATE': {
+      const autoPromoResult = await lifecycleService.syncAutoPromoState();
+      log.info(
+        `⚡ SYNC_AUTO_PROMO_STATE completato (trigger=${jobData?.trigger || 'direct'}): expired=${autoPromoResult.expiredDeleted}, soldOut=${autoPromoResult.soldOutClosed}, flashLocks=${autoPromoResult.locksActivated}/${autoPromoResult.locksRestored}, metafield=${autoPromoResult.metafieldAction}`,
+        { module: 'worker-promo' }
+      );
+
+      if (autoPromoResult.hasChanges || jobData?.forceTypesenseSync === true) {
+        await deps.syncTypesensePromos('SYNC_AUTO_PROMO_STATE');
+      }
+
+      return autoPromoResult;
+    }
+
+    case 'RUN_GEMINI_SUPERVISOR': {
+      const result = await supervisorRunner();
+      log.info(
+        `🤖 RUN_GEMINI_SUPERVISOR completato: success=${Boolean(result?.success)}, skus=${
+          Array.isArray(result?.prioritySkus) ? result.prioritySkus.length : 0
+        }`,
+        { module: 'worker-promo' }
+      );
+      return result;
     }
 
     case 'CLEANUP_EXPIRED_PROMOS': {
       const lockResult = await deps.variantPriceService.processScheduledAndExpiredLocks();
       const result = await deps.promoService.deleteExpiredPromos();
+      const autoPromoResult = await lifecycleService.syncAutoPromoState();
       log.info(
-        `🧹 Spazzino Notturno completato: ${result.deleted} promo eliminate, lock attivati=${lockResult.activated}, lock ripristinati=${lockResult.restored}.`,
+        `🧹 Spazzino Notturno completato: ${result.deleted} promo eliminate, lock attivati=${lockResult.activated}, lock ripristinati=${lockResult.restored}, autoPromo hasChanges=${autoPromoResult.hasChanges}.`,
         { module: 'worker-promo' }
       );
 
-      if (result.deleted > 0 || lockResult.activated > 0 || lockResult.restored > 0) {
+      if (
+        result.deleted > 0 ||
+        lockResult.activated > 0 ||
+        lockResult.restored > 0 ||
+        autoPromoResult.hasChanges
+      ) {
         await deps.syncTypesensePromos('CLEANUP_EXPIRED_PROMOS');
       }
 
@@ -476,6 +538,7 @@ export async function processPromoWorkerJob(
         ...result,
         locksActivated: lockResult.activated,
         locksRestored: lockResult.restored,
+        autoPromo: autoPromoResult,
       };
     }
 
@@ -501,8 +564,12 @@ export async function processPromoWorkerJob(
 
     case 'promo-trigger': {
       const lockResult = await deps.variantPriceService.processScheduledAndExpiredLocks();
+      const autoPromoResult = await lifecycleService.syncAutoPromoState();
       await deps.syncTypesensePromos('promo-trigger');
-      return lockResult;
+      return {
+        ...lockResult,
+        autoPromo: autoPromoResult,
+      };
     }
 
     default:
@@ -512,10 +579,11 @@ export async function processPromoWorkerJob(
 }
 
 /**
- * Registra i 3 Cron Repeatable su BullMQ (fuso Europe/Rome):
- * 1) ogni 5 min (0,5,10... * * * *) -> PROCESS_VARIANT_PROMO_LOCKS (attivazione/scadenza compare_at_price)
- * 2) 30 0 * * *  -> CLEANUP_EXPIRED_PROMOS (Spazzino Notturno parità 1:1 con V1)
- * 3) 0 1 * * *   -> RUN_AUTO_PROMO_BRAIN (Brain AI Notturno)
+ * Registra i 4 Cron Repeatable su BullMQ (fuso Europe/Rome):
+ * 1) ogni 5 min (0,5,10... * * * *) -> PROCESS_VARIANT_PROMO_LOCKS (compare_at_price + AutoPromoLifecycleService)
+ * 2) 0 0 * * *   -> RUN_GEMINI_SUPERVISOR (Gemini Marketing Supervisor parità 1:1 con V1)
+ * 3) 30 0 * * *  -> CLEANUP_EXPIRED_PROMOS (Spazzino Notturno parità 1:1 con V1)
+ * 4) 0 1 * * *   -> RUN_AUTO_PROMO_BRAIN (Brain AI Notturno)
  */
 export async function setupCronJobs(promoQueue: Queue): Promise<void> {
   await promoQueue.add(
@@ -530,7 +598,23 @@ export async function setupCronJobs(promoQueue: Queue): Promise<void> {
     }
   );
   log.info(
-    `🕒 Schedulatore Lifecycle compare_at_price impostato (${PROMO_WORKER_CRON_SCHEDULES.VARIANT_LOCKS_LIFECYCLE.pattern} ${ROME_TIMEZONE})`,
+    `🕒 Schedulatore Lifecycle Promo 5m impostato (${PROMO_WORKER_CRON_SCHEDULES.VARIANT_LOCKS_LIFECYCLE.pattern} ${ROME_TIMEZONE})`,
+    { module: 'worker-promo' }
+  );
+
+  await promoQueue.add(
+    PROMO_WORKER_CRON_SCHEDULES.NIGHTLY_GEMINI_SUPERVISOR.jobName,
+    {},
+    {
+      repeat: {
+        pattern: PROMO_WORKER_CRON_SCHEDULES.NIGHTLY_GEMINI_SUPERVISOR.pattern,
+        tz: PROMO_WORKER_CRON_SCHEDULES.NIGHTLY_GEMINI_SUPERVISOR.tz,
+      },
+      jobId: PROMO_WORKER_CRON_SCHEDULES.NIGHTLY_GEMINI_SUPERVISOR.jobId,
+    }
+  );
+  log.info(
+    `🤖 Schedulatore Gemini Supervisor impostato (${PROMO_WORKER_CRON_SCHEDULES.NIGHTLY_GEMINI_SUPERVISOR.pattern} ${ROME_TIMEZONE})`,
     { module: 'worker-promo' }
   );
 
