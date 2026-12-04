@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyRequest } from 'fastify';
-import { prisma, seedOfficialMarkupRegistry } from '@archelia/database';
 import {
+  env,
+  isListiniErpWriteEnabled,
   log,
   zucchettiListiniQueue,
   ZUCCHETTI_LISTINI_JOBS,
@@ -11,6 +12,7 @@ import {
   type ZucchettiApplyInboundDocPayload,
   type ZucchettiSyncRegistryArcodricPayload,
 } from '@archelia/core';
+import { prisma, seedOfficialMarkupRegistry } from '@archelia/database';
 import * as zucchettiPkg from '@archelia/zucchetti';
 import { authenticate, type JwtPayload } from '../auth.js';
 
@@ -61,7 +63,7 @@ const DEFAULT_PRIORITY_BY_SCOPE: Record<string, number> = {
 };
 
 function isDryRunMode(): boolean {
-  return process.env.ENABLE_GLOBAL_WRITES !== 'true';
+  return !isListiniErpWriteEnabled();
 }
 
 function getCallerUsername(request: FastifyRequest): string {
@@ -1317,6 +1319,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         pendingDocsCount,
         quarantineRowsCount,
         unmappedCategoriesCount: unmapped.length,
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
         approvedHigherCategoriesSummary,
       });
@@ -1640,6 +1643,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
       return reply.status(200).send({
         success: true,
         jobId: String(job.id),
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
       });
     } catch (error: any) {
@@ -2027,6 +2031,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
               ),
               lockedCount: Number(pkgSummary.lockedCount ?? lockedCount),
               anomalyMatassaCount: Number(pkgSummary.anomalyMatassaCount ?? anomalyMatassaCount),
+              dryRun: isDryRunMode(),
               dryRunMode: isDryRunMode(),
             }
           : {
@@ -2039,8 +2044,11 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
               blockedUndercostCount,
               lockedCount,
               anomalyMatassaCount,
+              dryRun: isDryRunMode(),
               dryRunMode: isDryRunMode(),
             },
+        dryRun: isDryRunMode(),
+        dryRunMode: isDryRunMode(),
         rows: normalizedRows.slice(0, limit),
       });
     } catch (error: any) {
@@ -2107,9 +2115,10 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         success: true,
         jobId: String(job.id),
         queuedCount: batchItems.length,
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
         message: isDryRunMode()
-          ? `Batch di ${batchItems.length} SKU accodato in modalità DRY-RUN (ENABLE_GLOBAL_WRITES=false).`
+          ? `Batch di ${batchItems.length} SKU accodato in modalità DRY-RUN (ENABLE_LISTINI_ERP_WRITES=false, ENABLE_GLOBAL_WRITES=${Boolean(env.ENABLE_GLOBAL_WRITES)}).`
           : `Batch di ${batchItems.length} SKU accodato per invio a Zucchetti.`,
       });
     } catch (error: any) {
@@ -2900,6 +2909,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         success: true,
         jobId: String(job.id),
         status: 'QUEUED',
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
         document: updatedDoc,
       });
@@ -3288,6 +3298,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         success: true,
         jobId: String(job.id),
         queuedCount: batchItems.length,
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
       });
     } catch (error: any) {
@@ -3521,6 +3532,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         xmlLogs,
         workerLogs,
         queueStatus,
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
         supportedPriceLists: ZUCCHETTI_PRICE_LISTS,
       });
@@ -3595,6 +3607,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         cronExpression,
         lastRunAt: lastLog?.createdAt || cfg?.updatedAt || null,
         lastRunMessage: lastLog?.message || null,
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
       });
     } catch (error: any) {
@@ -3658,6 +3671,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
         intervalUnit: saved.intervalUnit,
         startTime: saved.startTime || '03:00',
         cronExpression,
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
       });
     } catch (error: any) {
@@ -3677,6 +3691,7 @@ export async function adminZucchettiListiniRoutes(fastify: FastifyInstance) {
       return reply.status(200).send({
         success: true,
         jobId: String(job.id),
+        dryRun: isDryRunMode(),
         dryRunMode: isDryRunMode(),
         message: isDryRunMode()
           ? 'Aggiornamento prezzi Elmark messo in coda (Modalità Dry-Run protetta: nessuna modifica inviata a Zucchetti).'

@@ -1,5 +1,5 @@
 import { Agent } from 'undici';
-import { env, logger } from '@archelia/core';
+import { env, isListiniErpWriteEnabled, logger } from '@archelia/core';
 import { XMLParser } from 'fast-xml-parser';
 
 /**
@@ -118,11 +118,16 @@ async function fetchWithRetry(url: string, options: RequestInit = {}): Promise<R
 }
 
 /**
- * Verifica rigorosa e dinamica della variabile master di sicurezza (AGENTS.md Regola 3).
- * Restituisce true ESCLUSIVAMENTE quando process.env.ENABLE_GLOBAL_WRITES === 'true'.
+ * Verifica rigorosa e dinamica della doppia guardia di sicurezza Listini/Carichi ERP (AGENTS.md Regola 3):
+ * restituisce `true` ESCLUSIVAMENTE quando ENTRAMBE `ENABLE_GLOBAL_WRITES` ed `ENABLE_LISTINI_ERP_WRITES`
+ * sono esplicitamente `true`.
  */
+export function isZucchettiListiniErpWriteEnabled(): boolean {
+  return isListiniErpWriteEnabled();
+}
+
 export function isZucchettiGlobalWriteEnabled(): boolean {
-  return process.env.ENABLE_GLOBAL_WRITES === 'true';
+  return isListiniErpWriteEnabled();
 }
 
 /**
@@ -355,7 +360,7 @@ export function decodeZucchettiBoResponse(rawBody: string | Record<string, unkno
 /**
  * Client REST Zucchetti Ad Hoc Revolution Web V3.6 per azioni Business Object (`/api/00004/<BO>`).
  * Implementa:
- * - Guardia ferrea `ENABLE_GLOBAL_WRITES === 'true'` (Dry-Run obbligatorio di default)
+ * - Doppia guardia ferrea `ENABLE_GLOBAL_WRITES && ENABLE_LISTINI_ERP_WRITES` (Dry-Run obbligatorio di default)
  * - Blocco hard `ADHOC_SALDI` sul magazzino fiscale `PR`
  * - Switch sandbox `/ahrweb_test` e multi-company `00004` (`A0002`) / `00009` (`A0001`)
  * - Gestione token `getToken` / `releaseToken` cachata per `(baseUrl, company)`
@@ -371,7 +376,7 @@ export class ZucchettiBoClientV36 {
 
   /**
    * Acquisisce un token `Soapserv` su `/ahrweb/api/getToken` (o `/ahrweb_test/api/getToken`).
-   * NOTA: Non inviare mai richieste token se `ENABLE_GLOBAL_WRITES !== 'true'` quando invocato da `postBusinessObject`.
+   * NOTA: Non inviare mai richieste token se `!isListiniErpWriteEnabled()` quando invocato da `postBusinessObject`.
    */
   async getToken(options?: {
     company?: string;
@@ -484,7 +489,7 @@ export class ZucchettiBoClientV36 {
     const cacheKey = this.buildTokenCacheKey(baseUrl, targetCompany, instance);
     const tokenToRelease = options?.token || this.cachedTokens.get(cacheKey)?.token;
 
-    if (!tokenToRelease || !baseUrl) {
+    if ((!isListiniErpWriteEnabled() && !options?.token) || !tokenToRelease || !baseUrl) {
       this.cachedTokens.delete(cacheKey);
       return;
     }
@@ -506,9 +511,9 @@ export class ZucchettiBoClientV36 {
   /**
    * Metodo core di invio POST verso `/ahrweb/api/<applicationId>/<BO>` (o `/ahrweb_test/api/<applicationId>/<BO>`).
    *
-   * SICUREZZA CRITICA (`AGENTS.md` Regola 3):
-   * Verifica SEMPRE `process.env.ENABLE_GLOBAL_WRITES === 'true'`.
-   * Se non è `'true'`, NON effettua alcuna chiamata di rete, logga `[DRY-RUN ZUCCHETTI V3.6]`
+   * SICUREZZA CRITICA (`AGENTS.md` Regola 3 + Isolamento Switch V1->V2):
+   * Verifica SEMPRE `isListiniErpWriteEnabled()` (`ENABLE_GLOBAL_WRITES && ENABLE_LISTINI_ERP_WRITES`).
+   * Se non sono ENTRAMBE `true`, NON effettua alcuna chiamata di rete, logga `[DRY-RUN ZUCCHETTI V3.6]`
    * e restituisce `{ ok: true, dryRun: true, boName, xmlPayload, simulatedAt, ... }`.
    */
   async postBusinessObject(
@@ -542,9 +547,18 @@ export class ZucchettiBoClientV36 {
     });
     const endpointUrl = `${baseUrl || 'https://infinity.immobiliareizzo.com/ahrweb'}/api/${applicationId}/${normalizedBo}`;
 
-    // 2. GUARDIA FERREA ENABLE_GLOBAL_WRITES (AGENTS.md Regola 3)
-    if (process.env.ENABLE_GLOBAL_WRITES !== 'true') {
+    // 2. DOPPIA GUARDIA FERREA (!env.ENABLE_GLOBAL_WRITES || !env.ENABLE_LISTINI_ERP_WRITES)
+    if (!isListiniErpWriteEnabled()) {
       const simulatedAt = new Date().toISOString();
+      const globalWritesState =
+        process.env.ENABLE_GLOBAL_WRITES !== undefined
+          ? process.env.ENABLE_GLOBAL_WRITES
+          : String(Boolean(env.ENABLE_GLOBAL_WRITES));
+      const listiniWritesState =
+        process.env.ENABLE_LISTINI_ERP_WRITES !== undefined
+          ? process.env.ENABLE_LISTINI_ERP_WRITES
+          : String(Boolean(env.ENABLE_LISTINI_ERP_WRITES));
+
       logger.info(
         {
           category: 'worker-zucchetti-listini',
@@ -554,9 +568,11 @@ export class ZucchettiBoClientV36 {
           useSandboxTest: Boolean(options?.useSandboxTest),
           endpointUrl,
           simulatedAt,
+          enableGlobalWrites: globalWritesState,
+          enableListiniErpWrites: listiniWritesState,
           xmlPayload,
         },
-        `[DRY-RUN ZUCCHETTI V3.6] POST ${normalizedBo} (${targetCompany}/${applicationId}) intercettato: ENABLE_GLOBAL_WRITES !== 'true'`
+        `[DRY-RUN ZUCCHETTI V3.6] POST ${normalizedBo} (${targetCompany}/${applicationId}) intercettato: ENABLE_GLOBAL_WRITES=${globalWritesState}, ENABLE_LISTINI_ERP_WRITES=${listiniWritesState} (richiesti entrambi true)`
       );
 
       return {
@@ -568,12 +584,12 @@ export class ZucchettiBoClientV36 {
         company: targetCompany,
         applicationId,
         endpointUrl,
-        decodedLog: `[DRY-RUN ZUCCHETTI V3.6] Scrittura simulata il ${simulatedAt} (ENABLE_GLOBAL_WRITES !== 'true')`,
+        decodedLog: `[DRY-RUN ZUCCHETTI V3.6] Scrittura simulata il ${simulatedAt} (ENABLE_GLOBAL_WRITES=${globalWritesState}, ENABLE_LISTINI_ERP_WRITES=${listiniWritesState})`,
         errorsCount: 0,
       };
     }
 
-    // 3. Esecuzione reale (solo quando process.env.ENABLE_GLOBAL_WRITES === 'true')
+    // 3. Esecuzione reale (solo quando ENTRAMBE ENABLE_GLOBAL_WRITES && ENABLE_LISTINI_ERP_WRITES sono true)
     const instance = options?.instance || 'SERVLET';
     let token =
       options?.token ||

@@ -1,12 +1,31 @@
+import crypto from 'node:crypto';
 import { log, env } from '@archelia/core';
 import { prisma } from '@archelia/database';
-import { shopifyGraphQL } from '@archelia/shopify';
-import { parseTechnicalDesc } from './lookups.js';
+import {
+  shopifyGraphQL,
+  variantPromoPriceService,
+  sanitizeAndBalanceDescriptionHtml,
+  buildDescriptiveMediaAlt,
+  computeMediaSyncHash,
+  isRawUrlAltText,
+  type ActiveVariantPromoLockInfo,
+  type EffectiveVariantPriceResult,
+} from '@archelia/shopify';
+import {
+  loadLookups,
+  resolveLookupName,
+  parseTechnicalDesc,
+  generateTags,
+  type Lookups,
+  type LoadLookupsOptions,
+} from './lookups.js';
 
-const SHOPIFY_LOCATION_PR = 'gid://shopify/Location/117697904904';
-const SHOPIFY_LOCATION_EK = 'gid://shopify/Location/119021371656';
+const DEFAULT_SHOPIFY_LOCATION_PR = 'gid://shopify/Location/117697904904';
+const DEFAULT_SHOPIFY_LOCATION_EK = 'gid://shopify/Location/119021371656';
 
-interface SyncResult {
+const knownDefinitions = new Set<string>();
+
+export interface SyncResult {
   total: number;
   created: number;
   updated: number;
@@ -15,11 +34,222 @@ interface SyncResult {
   details: any[];
 }
 
+export interface VariantPromoServiceLike {
+  getActivePromoPriceMapForSkus(skus?: string[]): Promise<Map<string, ActiveVariantPromoLockInfo>>;
+  computeEffectiveVariantPrice(
+    baseZucchettiPrice: number,
+    activeLock?: ActiveVariantPromoLockInfo | null,
+    now?: Date
+  ): EffectiveVariantPriceResult;
+}
+
+export interface ProductSyncDeps {
+  prisma: any;
+  graphql: <T = any>(query: string, variables?: Record<string, unknown>, storeType?: string) => Promise<T>;
+  isWritesEnabled: () => boolean;
+  variantPromoService: VariantPromoServiceLike;
+  loadLookups: (options?: LoadLookupsOptions) => Promise<Lookups>;
+  sanitizeHtml: (rawHtml: string | null | undefined) => string;
+  buildMediaAlt: (title: string, brandName?: string | null) => string;
+  computeMediaHash: (urls: string[], altText: string) => string;
+  isRawUrlAlt: (altText: string | null | undefined) => boolean;
+}
+
+interface ShopifyVariantNodeInfo {
+  id: string;
+  sku: string;
+  price?: string;
+  compareAtPrice?: string | null;
+  inventory_item_id?: string;
+}
+
+interface ShopifyProductNodeInfo {
+  id: string;
+  status: string;
+  variants: ShopifyVariantNodeInfo[];
+}
+
+interface SkuShopifyEntry {
+  id: string;
+  status: string;
+  variantId?: string;
+  inventoryItemId?: string;
+}
+
+interface BlacklistContext {
+  brands: Set<string>;
+  groups: Set<string>;
+  families: Set<string>;
+  categories: Set<string>;
+  skus: Set<string>;
+}
+
+interface BatchSyncContext {
+  lookups: Lookups;
+  blacklistCtx: BlacklistContext;
+  collectionByHandle: Map<string, string>;
+  mappingBySku: Map<string, any>;
+  elmarkHtmlMap: Map<string, string>;
+  activePromoLocks: Map<string, ActiveVariantPromoLockInfo>;
+}
+
+/**
+ * Normalizza qualsiasi ID prodotto Shopify nel formato GID canonico:
+ * "gid://shopify/Product/<id>" (usato al 100% da Product.shopifyId, ProductMapping, PromoService e Typesense).
+ */
+export function toProductGid(rawId: string): string {
+  const trimmed = String(rawId || '').trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith('gid://') ? trimmed : `gid://shopify/Product/${trimmed}`;
+}
+
+/**
+ * Normalizza qualsiasi ID collezione Shopify nel formato GID canonico:
+ * "gid://shopify/Collection/<id>".
+ */
+export function toCollectionGid(rawId: string): string {
+  const trimmed = String(rawId || '').trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith('gid://') ? trimmed : `gid://shopify/Collection/${trimmed}`;
+}
+
+/**
+ * Normalizza una stringa per usarla come handle collezione (parità 1:1 con V1).
+ */
+export function toHandle(value: string): string {
+  return value
+    .toLowerCase()
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-');
+}
+
+/**
+ * Estrae, ordina e normalizza tutti gli URL immagine di un prodotto (Cloudinary webp + encoding).
+ */
+export function extractOrderedImageUrls(product: any): string[] {
+  const allUrls: string[] = [];
+
+  if (typeof product?.imageUrl === 'string' && product.imageUrl.trim().length > 0) {
+    allUrls.push(product.imageUrl.trim());
+  }
+
+  let extraUrls: unknown[] = [];
+  if (Array.isArray(product?.imageUrls)) {
+    extraUrls = product.imageUrls;
+  } else if (typeof product?.imageUrls === 'string' && product.imageUrls.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(product.imageUrls);
+      if (Array.isArray(parsed)) extraUrls = parsed;
+    } catch {
+      // ignora JSON non valido
+    }
+  }
+
+  for (const url of extraUrls) {
+    if (typeof url === 'string') {
+      const clean = url.trim();
+      if (clean.length > 0 && !allUrls.includes(clean)) {
+        allUrls.push(clean);
+      }
+    }
+  }
+
+  if (allUrls.length > 1) {
+    allUrls.sort((a, b) => {
+      let da = a;
+      let db = b;
+      try { da = decodeURIComponent(a); } catch { /* ignore */ }
+      try { db = decodeURIComponent(b); } catch { /* ignore */ }
+      const ma = da.match(/\((\d+)\)/);
+      const mb = db.match(/\((\d+)\)/);
+      return (ma ? parseInt(ma[1], 10) : 0) - (mb ? parseInt(mb[1], 10) : 0);
+    });
+  }
+
+  return allUrls.map(url => {
+    let fixedUrl = url;
+    if (fixedUrl.includes('res.cloudinary.com') && !fixedUrl.includes('/f_webp')) {
+      fixedUrl = fixedUrl.replace('/image/upload/', '/image/upload/f_webp,q_auto/');
+    }
+    const hasExtension = /\.(jpg|jpeg|png|gif|webp|svg|bmp|tiff)(\?.*)?$/i.test(fixedUrl);
+    if (!hasExtension) fixedUrl += '.webp';
+    fixedUrl = fixedUrl.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
+    return fixedUrl;
+  });
+}
+
+function toUpperSet(values: unknown): Set<string> {
+  if (!Array.isArray(values)) return new Set<string>();
+  const set = new Set<string>();
+  for (const v of values) {
+    if (typeof v === 'string') {
+      const clean = v.trim().toUpperCase();
+      if (clean) set.add(clean);
+    }
+  }
+  return set;
+}
+
+function buildBlacklistContext(rule: any): BlacklistContext {
+  return {
+    brands: toUpperSet(rule?.brands),
+    groups: toUpperSet(rule?.productGroups),
+    families: toUpperSet(rule?.families),
+    categories: toUpperSet(rule?.categories),
+    skus: toUpperSet(rule?.products),
+  };
+}
+
+function matchesSet(set: Set<string>, rawCode?: string | null, translatedName?: string | null): boolean {
+  if (set.size === 0) return false;
+  if (rawCode && set.has(rawCode.trim().toUpperCase())) return true;
+  if (translatedName && set.has(translatedName.trim().toUpperCase())) return true;
+  return false;
+}
+
+function isProductBlacklisted(product: any, lookups: Lookups, ctx: BlacklistContext): boolean {
+  const skuUpper = String(product?.sku || '').trim().toUpperCase();
+  if (skuUpper && ctx.skus.has(skuUpper)) return true;
+
+  const brandName = resolveLookupName(lookups.brands, product?.brand);
+  const groupName = resolveLookupName(lookups.groups, product?.productGroup);
+  const familyName = resolveLookupName(lookups.families, product?.family);
+  const categoryName = resolveLookupName(lookups.categories, product?.category);
+
+  return (
+    matchesSet(ctx.brands, product?.brand, brandName) ||
+    matchesSet(ctx.groups, product?.productGroup, groupName) ||
+    matchesSet(ctx.families, product?.family, familyName) ||
+    matchesSet(ctx.categories, product?.category, categoryName)
+  );
+}
+
 export class ProductSyncService {
   private storeType: string;
+  private deps: ProductSyncDeps;
+  private locationPr: string = DEFAULT_SHOPIFY_LOCATION_PR;
+  private locationEk: string = DEFAULT_SHOPIFY_LOCATION_EK;
+  private locationsChecked = false;
+  private publicationIds: string[] = [];
+  private publicationsChecked = false;
 
-  constructor(storeType: string = 'RETAIL') {
+  constructor(storeType: string = 'RETAIL', customDeps?: Partial<ProductSyncDeps>) {
     this.storeType = storeType;
+    this.deps = {
+      prisma,
+      graphql: shopifyGraphQL,
+      isWritesEnabled: () => Boolean(env.ENABLE_GLOBAL_WRITES),
+      variantPromoService: variantPromoPriceService,
+      loadLookups,
+      sanitizeHtml: sanitizeAndBalanceDescriptionHtml,
+      buildMediaAlt: buildDescriptiveMediaAlt,
+      computeMediaHash: computeMediaSyncHash,
+      isRawUrlAlt: isRawUrlAltText,
+      ...customDeps,
+    };
   }
 
   async syncProducts(): Promise<SyncResult> {
@@ -35,45 +265,79 @@ export class ProductSyncService {
     try {
       log.info('📦 Inizio sync prodotti Database -> Shopify', { module: 'worker-shopify-push' });
 
-      if (!env.ENABLE_GLOBAL_WRITES) {
+      if (!this.deps.isWritesEnabled()) {
         log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass sync Shopify (Tutto) per sicurezza.', { module: 'worker-shopify-push' });
         return result;
       }
 
-      const products = await prisma.product.findMany({
-        where: { publishedOnWeb: true },
-      });
+      // 1. Precaricamento lookup, definizioni metafield, location, canali pubblicazione e mappe DB
+      const lookups = await this.deps.loadLookups({ prismaClient: this.deps.prisma });
+      await this.ensureFixedMetafieldDefinitions();
+      await this.ensureLocationIds();
+      await this.ensurePublicationIds();
 
-      const blacklistRule = await prisma.shopifyBlacklistRule.findUnique({ where: { id: 'singleton' } });
-      const blacklistedProducts: typeof products = [];
-      let activeProducts = products;
+      const [products, blacklistRule, collections, mappings, elmarkHtmlRows] = await Promise.all([
+        this.deps.prisma.product.findMany({ where: { publishedOnWeb: true } }),
+        this.deps.prisma.shopifyBlacklistRule.findUnique({ where: { id: 'singleton' } }),
+        this.deps.prisma.shopifyCollection.findMany({
+          where: { shopifyId: { not: null }, toDelete: false },
+          select: { handle: true, shopifyId: true },
+        }),
+        this.deps.prisma.productMapping.findMany({
+          select: {
+            zucchettiSku: true,
+            shopifyProductId: true,
+            lastSyncedPrice: true,
+            lastSyncedStock: true,
+            lastDataHash: true,
+            lastSyncedImageHash: true,
+          },
+        }),
+        this.deps.prisma.elmarkProcessedProduct.findMany({
+          where: { commercialDescHtml: { not: null } },
+          select: { sku: true, elmarkCode: true, commercialDescHtml: true },
+        }),
+      ]);
 
-      if (blacklistRule) {
-        const blacklistBrands = (blacklistRule.brands as string[]) || [];
-        const blacklistGroups = (blacklistRule.productGroups as string[]) || [];
-        const blacklistFamilies = (blacklistRule.families as string[]) || [];
-        const blacklistCategories = (blacklistRule.categories as string[]) || [];
-        const blacklistSkus = (blacklistRule.products as string[]) || [];
+      const activePromoLocks = await this.deps.variantPromoService.getActivePromoPriceMapForSkus(
+        products.map((p: any) => p.sku)
+      );
 
-        activeProducts = products.filter(p => {
-          const isBlacklisted =
-            blacklistBrands.includes(p.brand || '') ||
-            blacklistGroups.includes(p.productGroup || '') ||
-            blacklistFamilies.includes(p.family || '') ||
-            blacklistCategories.includes(p.category || '') ||
-            blacklistSkus.includes(p.sku);
+      const blacklistCtx = buildBlacklistContext(blacklistRule);
 
-          if (isBlacklisted) {
-            blacklistedProducts.push(p);
-            return false;
-          }
-          return true;
-        });
-
-        const diff = products.length - activeProducts.length;
-        if (diff > 0) {
-          log.info(`🚫 Rimossi ${diff} articoli dalla sync attiva a causa della Blacklist. (Saranno forzati a DRAFT su Shopify)`, { module: 'worker-shopify-push' });
+      const collectionByHandle = new Map<string, string>();
+      for (const c of collections || []) {
+        if (c.handle && c.shopifyId) {
+          collectionByHandle.set(c.handle, toCollectionGid(c.shopifyId));
         }
+      }
+
+      const mappingBySku = new Map<string, any>();
+      for (const m of mappings || []) {
+        if (m.zucchettiSku) {
+          mappingBySku.set(m.zucchettiSku, m);
+          mappingBySku.set(m.zucchettiSku.trim().toUpperCase(), m);
+        }
+      }
+
+      const elmarkHtmlMap = this.buildElmarkHtmlMap(elmarkHtmlRows || []);
+
+      const blacklistedProducts: any[] = [];
+      const activeProducts: any[] = [];
+
+      for (const p of products) {
+        if (isProductBlacklisted(p, lookups, blacklistCtx)) {
+          blacklistedProducts.push(p);
+        } else {
+          activeProducts.push(p);
+        }
+      }
+
+      if (blacklistedProducts.length > 0) {
+        log.info(
+          `🚫 Rimossi ${blacklistedProducts.length} articoli dalla sync attiva a causa della Blacklist. (Saranno forzati a DRAFT su Shopify)`,
+          { module: 'worker-shopify-push' }
+        );
       }
 
       result.total = activeProducts.length;
@@ -82,38 +346,76 @@ export class ProductSyncService {
       const existingProducts = await this.fetchShopifyProducts();
       const skuToShopifyData = this.buildSkuMap(existingProducts);
 
+      // 2. Forza a DRAFT su Shopify e DB (UPPERCASE 'DRAFT') eventuali prodotti blacklistati attivi
       for (const bp of blacklistedProducts) {
-        const existingData = skuToShopifyData.get(bp.sku);
-        if (existingData && existingData.status === 'ACTIVE') {
+        const existingData =
+          skuToShopifyData.get(bp.sku) ??
+          skuToShopifyData.get(String(bp.sku || '').toUpperCase()) ??
+          (bp.shopifyId
+            ? { id: toProductGid(bp.shopifyId), status: String(bp.shopifyStatus || '').toUpperCase() }
+            : undefined);
+
+        if (existingData && String(existingData.status || '').toUpperCase() === 'ACTIVE') {
           try {
-            await shopifyGraphQL(`mutation($input: ProductSetInput!) {
-              productSet(input: $input) {
-                userErrors { message }
-              }
-            }`, { input: { id: existingData.id, status: 'DRAFT' } }, this.storeType);
-            log.info(`👻 Articolo ${bp.sku} convertito in DRAFT Shopify (incluso in Blacklist)`, { module: 'worker-shopify-push' });
-            
-            await prisma.product.update({
-              where: { id: bp.id },
-              data: { shopifyStatus: 'draft' }
+            const targetGid = toProductGid(existingData.id);
+            const ghostRes = await this.deps.graphql<any>(
+              `mutation($input: ProductSetInput!, $sync: Boolean!) {
+                productSet(input: $input, synchronous: $sync) {
+                  userErrors { message }
+                }
+              }`,
+              { input: { id: targetGid, status: 'DRAFT' }, sync: true },
+              this.storeType
+            );
+            const ghostErrors = ghostRes?.productSet?.userErrors || [];
+            if (ghostErrors.length > 0) {
+              throw new Error(ghostErrors.map((e: any) => e.message).join(', '));
+            }
+
+            log.info(`👻 Articolo ${bp.sku} convertito in DRAFT Shopify (incluso in Blacklist)`, {
+              module: 'worker-shopify-push',
+            });
+
+            await this.deps.prisma.product.update({
+              where: bp.id ? { id: bp.id } : { sku: bp.sku },
+              data: { shopifyStatus: 'DRAFT' },
             });
             result.updated++;
           } catch (e: any) {
             log.error(`❌ Errore ghosting DRAFT per ${bp.sku}: ${e.message}`, { module: 'worker-shopify-push' });
+            result.errors++;
           }
         }
       }
 
+      const batchCtx: BatchSyncContext = {
+        lookups,
+        blacklistCtx,
+        collectionByHandle,
+        mappingBySku,
+        elmarkHtmlMap,
+        activePromoLocks,
+      };
+
+      // 3. Sincronizzazione prodotti attivi
       for (const product of activeProducts) {
         try {
-          const itemResult = await this.syncSingleProduct(product, skuToShopifyData);
+          const itemResult = await this.syncSingleProduct(product, skuToShopifyData, batchCtx);
           result.details.push(itemResult);
 
           switch (itemResult.action) {
-            case 'created': result.created++; break;
-            case 'updated': result.updated++; break;
-            case 'skipped': result.skipped++; break;
-            case 'error': result.errors++; break;
+            case 'created':
+              result.created++;
+              break;
+            case 'updated':
+              result.updated++;
+              break;
+            case 'skipped':
+              result.skipped++;
+              break;
+            case 'error':
+              result.errors++;
+              break;
           }
         } catch (error: any) {
           log.error(`Errore sync prodotto ${product.sku}: ${error.message}`, { module: 'worker-shopify-push' });
@@ -122,7 +424,10 @@ export class ProductSyncService {
         }
       }
 
-      log.info(`✅ Sync Shopify completata: ${result.created} creati, ${result.updated} aggiornati, ${result.errors} errori`, { module: 'worker-shopify-push' });
+      log.info(
+        `✅ Sync Shopify completata: ${result.created} creati, ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`,
+        { module: 'worker-shopify-push' }
+      );
       return result;
     } catch (error: any) {
       log.error(`❌ Errore fatale sync prodotti: ${error.message}`, { module: 'worker-shopify-push' });
@@ -135,46 +440,68 @@ export class ProductSyncService {
     try {
       log.info('📦 Inizio sync STOCK ONLY Database -> Shopify', { module: 'worker-shopify-push' });
 
-      if (!env.ENABLE_GLOBAL_WRITES) {
+      if (!this.deps.isWritesEnabled()) {
         log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass sync STOCK ONLY per sicurezza.', { module: 'worker-shopify-push' });
         return result;
       }
-      const products = await prisma.product.findMany({ where: { publishedOnWeb: true } });
+
+      await this.ensureLocationIds();
+      const products = await this.deps.prisma.product.findMany({ where: { publishedOnWeb: true } });
       const existingProducts = await this.fetchShopifyProducts();
       const skuToShopifyData = this.buildSkuMap(existingProducts);
 
       result.total = products.length;
 
       for (const product of products) {
-        const existingProductData = skuToShopifyData.get(product.sku);
+        if (product.isFlashPromoLock) {
+          result.skipped++;
+          continue;
+        }
+        const existingProductData =
+          skuToShopifyData.get(product.sku) ?? skuToShopifyData.get(String(product.sku || '').toUpperCase());
         if (existingProductData && existingProductData.inventoryItemId) {
           try {
-            await shopifyGraphQL(`mutation($input: InventorySetOnHandQuantitiesInput!) {
-              inventorySetOnHandQuantities(input: $input) {
-                userErrors { message }
-              }
-            }`, {
-              input: {
-                reason: 'correction',
-                setQuantities: [
-                  { locationId: SHOPIFY_LOCATION_PR, inventoryItemId: existingProductData.inventoryItemId, quantity: product.stock },
-                  { locationId: SHOPIFY_LOCATION_EK, inventoryItemId: existingProductData.inventoryItemId, quantity: product.stockEk || 0 }
-                ]
-              }
-            }, this.storeType);
+            await this.deps.graphql(
+              `mutation($input: InventorySetOnHandQuantitiesInput!) {
+                inventorySetOnHandQuantities(input: $input) {
+                  userErrors { message }
+                }
+              }`,
+              {
+                input: {
+                  reason: 'correction',
+                  setQuantities: [
+                    {
+                      locationId: this.locationPr,
+                      inventoryItemId: existingProductData.inventoryItemId,
+                      quantity: product.stock,
+                    },
+                    {
+                      locationId: this.locationEk,
+                      inventoryItemId: existingProductData.inventoryItemId,
+                      quantity: product.stockEk || 0,
+                    },
+                  ],
+                },
+              },
+              this.storeType
+            );
             result.updated++;
-          } catch(e: any) {
-            log.error(`Errore stock sync ${product.sku}: ${e.message}`);
+          } catch (e: any) {
+            log.error(`Errore stock sync ${product.sku}: ${e.message}`, { module: 'worker-shopify-push' });
             result.errors++;
           }
         } else {
           result.skipped++;
         }
       }
-      log.info(`✅ Sync Stock Shopify completata: ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`);
+      log.info(
+        `✅ Sync Stock Shopify completata: ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`,
+        { module: 'worker-shopify-push' }
+      );
       return result;
     } catch (error: any) {
-      log.error(`❌ Errore fatale sync stock: ${error.message}`);
+      log.error(`❌ Errore fatale sync stock: ${error.message}`, { module: 'worker-shopify-push' });
       throw error;
     }
   }
@@ -184,27 +511,32 @@ export class ProductSyncService {
     try {
       log.info('📦 Inizio DIFFERENTIAL STOCK sync Database -> Shopify (GraphQL)', { module: 'worker-shopify-push' });
 
-      if (!env.ENABLE_GLOBAL_WRITES) {
-        log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass DIFFERENTIAL STOCK per sicurezza.', { module: 'worker-shopify-push' });
+      if (!this.deps.isWritesEnabled()) {
+        log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass DIFFERENTIAL STOCK per sicurezza.', {
+          module: 'worker-shopify-push',
+        });
         return result;
       }
-      
-      const products = await prisma.product.findMany({
+
+      await this.ensureLocationIds();
+
+      const products = await this.deps.prisma.product.findMany({
         where: { publishedOnWeb: true, shopifyId: { not: null } },
-        select: { id: true, sku: true, stock: true, stockEk: true }
+        select: { id: true, sku: true, stock: true, stockEk: true, isFlashPromoLock: true },
       });
-      
-      const mappings = await prisma.productMapping.findMany({
-        where: { zucchettiSku: { in: products.map(p => p.sku) } },
-        select: { zucchettiSku: true, lastSyncedStock: true, shopifyProductId: true }
+
+      const mappings = await this.deps.prisma.productMapping.findMany({
+        where: { zucchettiSku: { in: products.map((p: any) => p.sku) } },
+        select: { zucchettiSku: true, lastSyncedStock: true, shopifyProductId: true },
       });
-      
-      const mappingDict = new Map<string, any>(mappings.map(m => [m.zucchettiSku, m]));
-      
-      const diffProducts = products.filter(p => {
+
+      const mappingDict = new Map<string, any>((mappings || []).map((m: any) => [m.zucchettiSku, m]));
+
+      const diffProducts = products.filter((p: any) => {
+        if (p.isFlashPromoLock) return false;
         const map = mappingDict.get(p.sku);
-        if (!map) return false;
-        const totalStock = p.stock + p.stockEk;
+        const totalStock = (p.stock || 0) + (p.stockEk || 0);
+        if (!map) return true;
         return totalStock !== map.lastSyncedStock;
       });
 
@@ -215,101 +547,132 @@ export class ProductSyncService {
         return result;
       }
 
-      log.info(`📦 Trovate ${diffProducts.length} variazioni di stock. Fetching InventoryItem IDs...`, { module: 'worker-shopify-push' });
+      log.info(`📦 Trovate ${diffProducts.length} variazioni di stock. Fetching InventoryItem IDs...`, {
+        module: 'worker-shopify-push',
+      });
 
       const existingShopifyData = await this.fetchShopifyProducts();
       const skuToShopifyData = this.buildSkuMap(existingShopifyData);
 
       const maxBatchSize = 100;
-      
+
       for (let i = 0; i < diffProducts.length; i += maxBatchSize) {
         const batch = diffProducts.slice(i, i + maxBatchSize);
         const mutationInputs: string[] = [];
-        const batchUpdates: any[] = [];
-        
+        const batchUpdates: Array<{ sku: string; totalStock: number }> = [];
+
         for (const p of batch) {
-           const sData = skuToShopifyData.get(p.sku);
-           if (!sData || !sData.inventoryItemId) {
-              result.skipped++;
-              continue;
-           }
+          const sData = skuToShopifyData.get(p.sku) ?? skuToShopifyData.get(String(p.sku || '').toUpperCase());
+          if (!sData || !sData.inventoryItemId) {
+            result.skipped++;
+            continue;
+          }
 
-           const invId = sData.inventoryItemId;
+          const invId = sData.inventoryItemId;
+          const safeAlias = p.sku.replace(/\W/g, '_');
 
-           mutationInputs.push(`
-             pr_${p.sku.replace(/\W/g, '_')}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${SHOPIFY_LOCATION_PR}", quantity: ${p.stock} }] }) {
-               userErrors { field message }
-             }
-             ek_${p.sku.replace(/\W/g, '_')}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${SHOPIFY_LOCATION_EK}", quantity: ${p.stockEk} }] }) {
-               userErrors { field message }
-             }
-           `);
-           batchUpdates.push({ sku: p.sku, totalStock: p.stock + p.stockEk });
+          mutationInputs.push(`
+            pr_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationPr}", quantity: ${p.stock || 0} }] }) {
+              userErrors { field message }
+            }
+            ek_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationEk}", quantity: ${p.stockEk || 0} }] }) {
+              userErrors { field message }
+            }
+          `);
+          batchUpdates.push({ sku: p.sku, totalStock: (p.stock || 0) + (p.stockEk || 0) });
         }
 
         if (mutationInputs.length > 0) {
-           const query = `mutation { ${mutationInputs.join('\n')} }`;
-           try {
-             const gqlRes = await shopifyGraphQL<any>(query, undefined, this.storeType);
-             let batchHasErrors = false;
-             for (const key of Object.keys(gqlRes)) {
-               if (gqlRes[key]?.userErrors?.length > 0) {
-                 batchHasErrors = true;
-                 log.error(`Errore GraphQL stock per ${key}: ${gqlRes[key].userErrors[0].message}`);
-               }
-             }
+          const query = `mutation { ${mutationInputs.join('\n')} }`;
+          try {
+            const gqlRes = await this.deps.graphql<any>(query, undefined, this.storeType);
+            let batchHasErrors = false;
+            for (const key of Object.keys(gqlRes || {})) {
+              if (gqlRes[key]?.userErrors?.length > 0) {
+                batchHasErrors = true;
+                log.error(`Errore GraphQL stock per ${key}: ${gqlRes[key].userErrors[0].message}`, {
+                  module: 'worker-shopify-push',
+                });
+              }
+            }
 
-             if (!batchHasErrors) {
-                const upserts = batchUpdates.map(u => prisma.productMapping.update({
+            if (!batchHasErrors) {
+              const upserts = batchUpdates.map(u => {
+                const sData = skuToShopifyData.get(u.sku) ?? skuToShopifyData.get(u.sku.toUpperCase());
+                const pid = toProductGid(sData?.id || mappingDict.get(u.sku)?.shopifyProductId || '');
+                return this.deps.prisma.productMapping.upsert({
                   where: { zucchettiSku: u.sku },
-                  data: { lastSyncedStock: u.totalStock }
-                }));
-                await prisma.$transaction(upserts);
-                result.updated += batchUpdates.length;
-             } else {
-                result.errors += batchUpdates.length;
-             }
-           } catch(e: any) {
-             log.error(`Errore batch GraphQL stock: ${e.message}`);
-             result.errors += batchUpdates.length;
-           }
+                  update: { lastSyncedStock: u.totalStock },
+                  create: {
+                    zucchettiSku: u.sku,
+                    shopifyProductId: pid,
+                    lastSyncedStock: u.totalStock,
+                  },
+                });
+              });
+              if (typeof this.deps.prisma.$transaction === 'function') {
+                await this.deps.prisma.$transaction(upserts);
+              } else {
+                await Promise.all(upserts);
+              }
+              result.updated += batchUpdates.length;
+            } else {
+              result.errors += batchUpdates.length;
+            }
+          } catch (e: any) {
+            log.error(`Errore batch GraphQL stock: ${e.message}`, { module: 'worker-shopify-push' });
+            result.errors += batchUpdates.length;
+          }
         }
       }
 
-      log.info(`✅ Differential Stock Sync completata: ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`, { module: 'worker-shopify-push' });
+      log.info(
+        `✅ Differential Stock Sync completata: ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`,
+        { module: 'worker-shopify-push' }
+      );
       return result;
-
     } catch (error: any) {
-      log.error(`❌ Errore fatale differential stock sync: ${error.message}`);
+      log.error(`❌ Errore fatale differential stock sync: ${error.message}`, { module: 'worker-shopify-push' });
       throw error;
     }
   }
 
+  /**
+   * Sync differenziale prezzi Zucchetti -> Shopify (GraphQL 2026-01):
+   * - Usa `productVariantsBulkUpdate(productId, variants: [{ id, price, compareAtPrice }])` al posto della vecchia `productVariantUpdate`.
+   * - Rispetta rigorosamente `ShopifyVariantPromoLock` attivo: se uno SKU è in promo multi-giorno,
+   *   invia `compareAtPrice = listino_zucchetti` e `price = listino_zucchetti_scontato` (mai il prezzo pieno!).
+   * - Se non è in promo, invia `price = listino_zucchetti` e `compareAtPrice = null`.
+   */
   async syncDifferentialPrices(): Promise<SyncResult> {
     const result: SyncResult = { total: 0, created: 0, updated: 0, skipped: 0, errors: 0, details: [] };
     try {
-      log.info('💰 Inizio DIFFERENTIAL PRICE sync Database -> Shopify (GraphQL)', { module: 'worker-shopify-push' });
+      log.info('💰 Inizio DIFFERENTIAL PRICE sync Database -> Shopify (GraphQL productVariantsBulkUpdate)', {
+        module: 'worker-shopify-push',
+      });
 
-      if (!env.ENABLE_GLOBAL_WRITES) {
-        log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass DIFFERENTIAL PRICE per sicurezza.', { module: 'worker-shopify-push' });
+      if (!this.deps.isWritesEnabled()) {
+        log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass DIFFERENTIAL PRICE per sicurezza.', {
+          module: 'worker-shopify-push',
+        });
         return result;
       }
-      
-      const products = await prisma.product.findMany({
+
+      const products = await this.deps.prisma.product.findMany({
         where: { publishedOnWeb: true, shopifyId: { not: null } },
-        select: { id: true, sku: true, price: true }
+        select: { id: true, sku: true, price: true, shopifyId: true },
       });
-      
-      const mappings = await prisma.productMapping.findMany({
-        where: { zucchettiSku: { in: products.map(p => p.sku) } },
-        select: { zucchettiSku: true, lastSyncedPrice: true, shopifyProductId: true }
+
+      const mappings = await this.deps.prisma.productMapping.findMany({
+        where: { zucchettiSku: { in: products.map((p: any) => p.sku) } },
+        select: { zucchettiSku: true, lastSyncedPrice: true, shopifyProductId: true },
       });
-      
-      const mappingDict = new Map<string, any>(mappings.map(m => [m.zucchettiSku, m]));
-      
-      const diffProducts = products.filter(p => {
+
+      const mappingDict = new Map<string, any>((mappings || []).map((m: any) => [m.zucchettiSku, m]));
+
+      const diffProducts = products.filter((p: any) => {
         const map = mappingDict.get(p.sku);
-        if (!map) return false;
+        if (!map || map.lastSyncedPrice === null || map.lastSyncedPrice === undefined) return true;
         return p.price !== map.lastSyncedPrice;
       });
 
@@ -320,80 +683,382 @@ export class ProductSyncService {
         return result;
       }
 
-      log.info(`💰 Trovate ${diffProducts.length} variazioni di prezzo. Fetching Variant IDs...`, { module: 'worker-shopify-push' });
+      log.info(
+        `💰 Trovate ${diffProducts.length} variazioni di prezzo. Caricamento lock promo e Variant IDs...`,
+        { module: 'worker-shopify-push' }
+      );
+
+      const activePromoLocks = await this.deps.variantPromoService.getActivePromoPriceMapForSkus(
+        diffProducts.map((p: any) => p.sku)
+      );
 
       const existingShopifyData = await this.fetchShopifyProducts();
-      const skuToVariantId = new Map<string, string>();
+      const skuToProductAndVariant = new Map<string, { productId: string; variantId: string }>();
       for (const prod of existingShopifyData) {
-         for (const v of prod.variants) {
-            if (v.sku) skuToVariantId.set(v.sku, v.id);
-         }
-      }
-
-      const maxBatchSize = 100;
-      
-      for (let i = 0; i < diffProducts.length; i += maxBatchSize) {
-        const batch = diffProducts.slice(i, i + maxBatchSize);
-        const mutationInputs: string[] = [];
-        const batchUpdates: any[] = [];
-        
-        for (const p of batch) {
-           const variantId = skuToVariantId.get(p.sku);
-           if (!variantId) {
-              result.skipped++;
-              continue;
-           }
-
-           const priceStr = p.price.toFixed(2);
-
-           mutationInputs.push(`
-             prc_${p.sku.replace(/\W/g, '_')}: productVariantUpdate(input: { id: "${variantId}", price: "${priceStr}" }) {
-               userErrors { field message }
-             }
-           `);
-           batchUpdates.push({ sku: p.sku, price: p.price });
-        }
-
-        if (mutationInputs.length > 0) {
-           const query = `mutation { ${mutationInputs.join('\n')} }`;
-           try {
-             const gqlRes = await shopifyGraphQL<any>(query, undefined, this.storeType);
-             let batchHasErrors = false;
-             for (const key of Object.keys(gqlRes)) {
-               if (gqlRes[key]?.userErrors?.length > 0) {
-                 batchHasErrors = true;
-                 log.error(`Errore GraphQL price per ${key}: ${gqlRes[key].userErrors[0].message}`);
-               }
-             }
-
-             if (!batchHasErrors) {
-                const upserts = batchUpdates.map(u => prisma.productMapping.update({
-                  where: { zucchettiSku: u.sku },
-                  data: { lastSyncedPrice: u.price }
-                }));
-                await prisma.$transaction(upserts);
-                result.updated += batchUpdates.length;
-             } else {
-                result.errors += batchUpdates.length;
-             }
-           } catch(e: any) {
-             log.error(`Errore batch GraphQL price: ${e.message}`);
-             result.errors += batchUpdates.length;
-           }
+        const normalizedPid = toProductGid(prod.id);
+        for (const v of prod.variants) {
+          if (v.sku) {
+            const info = { productId: normalizedPid, variantId: v.id };
+            skuToProductAndVariant.set(v.sku, info);
+            skuToProductAndVariant.set(v.sku.trim().toUpperCase(), info);
+          }
         }
       }
 
-      log.info(`✅ Differential Price Sync completata: ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`, { module: 'worker-shopify-push' });
+      // Raggruppa per productId (normalmente 1 variante = 1 prodotto, supporta anche multi-variante)
+      interface GroupedVariantPriceUpdate {
+        productId: string;
+        variantsInput: Array<{ id: string; price: string; compareAtPrice: string | null }>;
+        items: Array<{
+          sku: string;
+          basePrice: number;
+          effective: EffectiveVariantPriceResult;
+          activeLock: ActiveVariantPromoLockInfo | null;
+        }>;
+      }
+
+      const groupedByProduct = new Map<string, GroupedVariantPriceUpdate>();
+
+      for (const p of diffProducts) {
+        const sku = String(p.sku);
+        const activeLock = activePromoLocks.get(sku) ?? activePromoLocks.get(sku.toUpperCase()) ?? null;
+        const resolvedShopify =
+          skuToProductAndVariant.get(sku) ??
+          skuToProductAndVariant.get(sku.toUpperCase()) ??
+          (activeLock?.shopifyVariantId && (activeLock.shopifyProductId || p.shopifyId)
+            ? {
+                productId: toProductGid(activeLock.shopifyProductId || p.shopifyId),
+                variantId: activeLock.shopifyVariantId,
+              }
+            : undefined);
+
+        if (!resolvedShopify || !resolvedShopify.productId || !resolvedShopify.variantId) {
+          result.skipped++;
+          result.details.push({ sku, action: 'skipped', reason: 'variant_not_found' });
+          continue;
+        }
+
+        const basePrice = Number(p.price || 0);
+        const effective = this.deps.variantPromoService.computeEffectiveVariantPrice(basePrice, activeLock);
+
+        let group = groupedByProduct.get(resolvedShopify.productId);
+        if (!group) {
+          group = {
+            productId: resolvedShopify.productId,
+            variantsInput: [],
+            items: [],
+          };
+          groupedByProduct.set(resolvedShopify.productId, group);
+        }
+
+        group.variantsInput.push({
+          id: resolvedShopify.variantId,
+          price: effective.priceStr,
+          compareAtPrice: effective.compareAtPriceStr,
+        });
+        group.items.push({ sku, basePrice, effective, activeLock });
+      }
+
+      const productGroups = Array.from(groupedByProduct.values());
+      const maxBatchSize = 50;
+
+      for (let i = 0; i < productGroups.length; i += maxBatchSize) {
+        const batch = productGroups.slice(i, i + maxBatchSize);
+        const varDefs: string[] = [];
+        const fields: string[] = [];
+        const variables: Record<string, unknown> = {};
+
+        batch.forEach((grp, idx) => {
+          const pidVar = `pid_${idx}`;
+          const varsVar = `vars_${idx}`;
+          varDefs.push(`$${pidVar}: ID!`, `$${varsVar}: [ProductVariantsBulkInput!]!`);
+          fields.push(`
+            b_${idx}: productVariantsBulkUpdate(productId: $${pidVar}, variants: $${varsVar}) {
+              productVariants { id price compareAtPrice }
+              userErrors { field message }
+            }
+          `);
+          variables[pidVar] = grp.productId;
+          variables[varsVar] = grp.variantsInput;
+        });
+
+        const mutation = `mutation DiffPriceBulkBatch(${varDefs.join(', ')}) {\n${fields.join('\n')}\n}`;
+
+        try {
+          const gqlRes = await this.deps.graphql<any>(mutation, variables, this.storeType);
+          const dbOps: any[] = [];
+          let succeededItems = 0;
+
+          batch.forEach((grp, idx) => {
+            const aliasKey = `b_${idx}`;
+            const userErrors = gqlRes?.[aliasKey]?.userErrors || [];
+            if (userErrors.length > 0) {
+              log.error(
+                `Errore GraphQL productVariantsBulkUpdate per ${grp.productId}: ${userErrors
+                  .map((e: any) => e.message)
+                  .join(', ')}`,
+                { module: 'worker-shopify-push' }
+              );
+              result.errors += grp.items.length;
+              for (const item of grp.items) {
+                result.details.push({
+                  sku: item.sku,
+                  action: 'error',
+                  error: userErrors.map((e: any) => e.message).join(', '),
+                });
+              }
+              return;
+            }
+
+            for (const item of grp.items) {
+              succeededItems++;
+              dbOps.push(
+                this.deps.prisma.productMapping.upsert({
+                  where: { zucchettiSku: item.sku },
+                  update: { lastSyncedPrice: item.basePrice },
+                  create: {
+                    zucchettiSku: item.sku,
+                    shopifyProductId: grp.productId,
+                    lastSyncedPrice: item.basePrice,
+                  },
+                })
+              );
+
+              if (
+                item.effective.isPromoLocked &&
+                item.effective.appliedLockId &&
+                this.deps.prisma.shopifyVariantPromoLock?.update &&
+                item.activeLock &&
+                (item.activeLock.originalPrice !== item.basePrice ||
+                  item.activeLock.promoPrice !== item.effective.price)
+              ) {
+                dbOps.push(
+                  this.deps.prisma.shopifyVariantPromoLock.update({
+                    where: { id: item.effective.appliedLockId },
+                    data: {
+                      originalPrice: item.basePrice,
+                      promoPrice: item.effective.price,
+                    },
+                  })
+                );
+              }
+
+              result.details.push({
+                sku: item.sku,
+                action: 'updated',
+                price: item.effective.price,
+                compareAtPrice: item.effective.compareAtPrice,
+                isPromoLocked: item.effective.isPromoLocked,
+              });
+            }
+          });
+
+          if (dbOps.length > 0) {
+            if (typeof this.deps.prisma.$transaction === 'function') {
+              await this.deps.prisma.$transaction(dbOps);
+            } else {
+              await Promise.all(dbOps);
+            }
+            result.updated += succeededItems;
+          }
+        } catch (e: any) {
+          const failedCount = batch.reduce((acc, g) => acc + g.items.length, 0);
+          log.error(`Errore batch GraphQL price: ${e.message}`, { module: 'worker-shopify-push' });
+          result.errors += failedCount;
+        }
+      }
+
+      log.info(
+        `✅ Differential Price Sync completata: ${result.updated} aggiornati, ${result.skipped} saltati, ${result.errors} errori`,
+        { module: 'worker-shopify-push' }
+      );
       return result;
-
     } catch (error: any) {
-      log.error(`❌ Errore fatale differential price sync: ${error.message}`);
+      log.error(`❌ Errore fatale differential price sync: ${error.message}`, { module: 'worker-shopify-push' });
       throw error;
     }
   }
 
-  private async fetchShopifyProducts(): Promise<any[]> {
-    const allProducts: any[] = [];
+  private buildElmarkHtmlMap(
+    rows: Array<{ sku: string; elmarkCode?: string | null; commercialDescHtml?: string | null }>
+  ): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const ep of rows) {
+      const html = ep?.commercialDescHtml?.trim();
+      if (!html) continue;
+      if (ep.sku) {
+        map.set(ep.sku, html);
+        map.set(ep.sku.trim().toUpperCase(), html);
+      }
+      if (ep.elmarkCode) {
+        map.set(ep.elmarkCode, html);
+        map.set(ep.elmarkCode.trim().toUpperCase(), html);
+      }
+    }
+    return map;
+  }
+
+  private resolveElmarkCommercialHtml(sku: string, elmarkHtmlMap: Map<string, string>): string | null {
+    const skuTrim = String(sku || '').trim();
+    if (!skuTrim) return null;
+    const direct = elmarkHtmlMap.get(skuTrim) ?? elmarkHtmlMap.get(skuTrim.toUpperCase());
+    if (direct) return direct;
+
+    const dotIdx = skuTrim.indexOf('.');
+    if (dotIdx !== -1 && dotIdx + 1 < skuTrim.length) {
+      const manufacturerCode = skuTrim.substring(dotIdx + 1).trim();
+      if (manufacturerCode) {
+        return elmarkHtmlMap.get(manufacturerCode) ?? elmarkHtmlMap.get(manufacturerCode.toUpperCase()) ?? null;
+      }
+    }
+    return null;
+  }
+
+  private async ensureFixedMetafieldDefinitions(): Promise<void> {
+    const fixedDefs: Array<{ key: string; name: string; type?: string }> = [
+      { key: 'marca', name: 'Marca' },
+      { key: 'gruppo', name: 'Gruppo' },
+      { key: 'famiglia', name: 'Famiglia' },
+      { key: 'categoria', name: 'Categoria' },
+      { key: 'codice_zucchetti', name: 'Codice Zucchetti' },
+      { key: 'unita_misura', name: 'Unità di Misura' },
+      { key: 'listino', name: 'Listino' },
+      { key: 'scheda_tecnica', name: 'Scheda Tecnica', type: 'multi_line_text_field' },
+    ];
+
+    for (const def of fixedDefs) {
+      if (knownDefinitions.has(def.key)) continue;
+      try {
+        const res = await this.deps.graphql<any>(
+          `mutation($def: MetafieldDefinitionInput!) {
+            metafieldDefinitionCreate(definition: $def) {
+              createdDefinition { id }
+              userErrors { message code }
+            }
+          }`,
+          {
+            def: {
+              namespace: 'custom',
+              key: def.key,
+              name: def.name,
+              type: def.type || 'single_line_text_field',
+              ownerType: 'PRODUCT',
+              access: { storefront: 'PUBLIC_READ' },
+            },
+          },
+          this.storeType
+        );
+        const errors = res?.metafieldDefinitionCreate?.userErrors || [];
+        if (errors.length > 0 && !errors.some((e: any) => e.code === 'TAKEN')) {
+          log.warn(`⚠️ MetafieldDefinition "${def.key}": ${errors.map((e: any) => e.message).join(', ')}`, {
+            module: 'worker-shopify-push',
+          });
+        }
+        knownDefinitions.add(def.key);
+      } catch (err: any) {
+        knownDefinitions.add(def.key);
+        log.warn(`⚠️ Impossibile verificare MetafieldDefinition "${def.key}": ${err.message}`, {
+          module: 'worker-shopify-push',
+        });
+      }
+    }
+  }
+
+  private async ensureLocationIds(): Promise<void> {
+    if (this.locationsChecked) return;
+    this.locationsChecked = true;
+
+    try {
+      const res = await this.deps.graphql<any>(
+        `{ locations(first: 10) { edges { node { id name } } } }`,
+        undefined,
+        this.storeType
+      );
+      const edges = res?.locations?.edges;
+      if (Array.isArray(edges) && edges.length > 0) {
+        let foundPr: string | null = null;
+        let foundEk: string | null = null;
+        for (const edge of edges) {
+          const name = String(edge?.node?.name || '');
+          if (name.includes('Archelia EL')) {
+            foundEk = edge.node.id;
+          } else if (name.includes('Contrada Piano')) {
+            foundPr = edge.node.id;
+          }
+        }
+        if (foundPr) this.locationPr = foundPr;
+        if (foundEk) this.locationEk = foundEk;
+        log.info(`📍 Shopify Locations: PR=${this.locationPr} | EK=${this.locationEk}`, {
+          module: 'worker-shopify-push',
+        });
+      }
+    } catch (error: any) {
+      log.warn(`⚠️ Fallback alle Location GID predefinite (${error.message})`, {
+        module: 'worker-shopify-push',
+      });
+    }
+  }
+
+  private async ensurePublicationIds(): Promise<void> {
+    if (this.publicationsChecked) return;
+    this.publicationsChecked = true;
+
+    try {
+      const res = await this.deps.graphql<any>(
+        `{ publications(first: 20) { edges { node { id name } } } }`,
+        undefined,
+        this.storeType
+      );
+      const edges = res?.publications?.edges;
+      if (Array.isArray(edges) && edges.length > 0) {
+        const validPubs = edges.filter((e: any) => {
+          const name = String(e?.node?.name || '');
+          const lower = name.toLowerCase();
+          return !lower.includes('point of sale') && !/\bpos\b/i.test(name);
+        });
+        this.publicationIds = validPubs.map((e: any) => e.node.id).filter(Boolean);
+        if (this.publicationIds.length > 0) {
+          const names = validPubs.map((e: any) => e.node.name).join(', ');
+          log.info(`📢 Canali pubblicazione attivi (${this.publicationIds.length}, escluso POS): ${names}`, {
+            module: 'worker-shopify-push',
+          });
+        }
+      }
+    } catch (error: any) {
+      log.warn(`⚠️ Errore caricamento publications: ${error.message}`, { module: 'worker-shopify-push' });
+    }
+  }
+
+  private async publishProduct(productId: string, sku: string): Promise<void> {
+    await this.ensurePublicationIds();
+    if (this.publicationIds.length === 0) return;
+
+    try {
+      const input = this.publicationIds.map(id => ({ publicationId: id }));
+      const res = await this.deps.graphql<any>(
+        `mutation($id: ID!, $input: [PublicationInput!]!) {
+          publishablePublish(id: $id, input: $input) {
+            userErrors { field message }
+          }
+        }`,
+        { id: productId, input },
+        this.storeType
+      );
+
+      const userErrors = res?.publishablePublish?.userErrors || [];
+      if (userErrors.length > 0) {
+        const errMsg = userErrors.map((e: any) => e.message).join(', ');
+        if (!errMsg.includes('already published') && !errMsg.includes('already been published')) {
+          log.error(`❌ Pubblicazione ${sku}: ${errMsg}`, { module: 'worker-shopify-push' });
+        }
+      }
+    } catch (error: any) {
+      log.error(`❌ Errore pubblicazione ${sku}: ${error.message}`, { module: 'worker-shopify-push' });
+    }
+  }
+
+  private async fetchShopifyProducts(): Promise<ShopifyProductNodeInfo[]> {
+    const allProducts: ShopifyProductNodeInfo[] = [];
     let hasNextPage = true;
     let cursor: string | null = null;
 
@@ -406,274 +1071,600 @@ export class ProductSyncService {
               id
               status
               variants(first: 10) {
-                nodes { id sku inventoryItem { id } }
+                nodes { id sku price compareAtPrice inventoryItem { id } }
               }
             }
           }
         }
       `;
-      const res: any = await shopifyGraphQL<any>(query, { cursor }, this.storeType);
-      
-      for (const node of res.products.nodes) {
+      const res: any = await this.deps.graphql<any>(query, { cursor }, this.storeType);
+      const nodes = res?.products?.nodes || [];
+
+      for (const node of nodes) {
         allProducts.push({
-          id: node.id,
-          status: node.status,
-          variants: node.variants.nodes.map((v: any) => ({
+          id: toProductGid(node.id),
+          status: String(node.status || 'ACTIVE').toUpperCase(),
+          variants: (node.variants?.nodes || []).map((v: any) => ({
             id: v.id,
             sku: v.sku,
-            inventory_item_id: v.inventoryItem.id
-          }))
+            price: v.price,
+            compareAtPrice: v.compareAtPrice ?? null,
+            inventory_item_id: v.inventoryItem?.id,
+          })),
         });
       }
 
-      hasNextPage = res.products.pageInfo.hasNextPage;
-      cursor = res.products.pageInfo.endCursor;
+      hasNextPage = Boolean(res?.products?.pageInfo?.hasNextPage);
+      cursor = res?.products?.pageInfo?.endCursor ?? null;
     }
 
     return allProducts;
   }
 
-  private buildSkuMap(products: any[]): Map<string, { id: string; status: string; inventoryItemId?: string }> {
-    const map = new Map<string, { id: string; status: string; inventoryItemId?: string }>();
+  private buildSkuMap(products: ShopifyProductNodeInfo[]): Map<string, SkuShopifyEntry> {
+    const map = new Map<string, SkuShopifyEntry>();
     for (const product of products) {
+      const normalizedPid = toProductGid(product.id);
       for (const variant of product.variants) {
         if (variant.sku) {
-          map.set(variant.sku, { id: product.id, status: product.status, inventoryItemId: variant.inventory_item_id });
+          const entry: SkuShopifyEntry = {
+            id: normalizedPid,
+            status: String(product.status || 'ACTIVE').toUpperCase(),
+            variantId: variant.id,
+            inventoryItemId: variant.inventory_item_id,
+          };
+          map.set(variant.sku, entry);
+          const upper = variant.sku.trim().toUpperCase();
+          if (!map.has(upper)) map.set(upper, entry);
         }
       }
     }
     return map;
   }
 
-  private async syncSingleProduct(
+  private async buildFallbackContextForSingleProduct(sku: string): Promise<BatchSyncContext> {
+    await this.ensureLocationIds();
+    await this.ensurePublicationIds();
+
+    const dotIdx = sku.indexOf('.');
+    const manufacturerCode = dotIdx !== -1 ? sku.substring(dotIdx + 1).trim() : sku;
+
+    const [lookups, blacklistRule, collections, mapping, elmarkRows, activePromoLocks] = await Promise.all([
+      this.deps.loadLookups({ prismaClient: this.deps.prisma }),
+      this.deps.prisma.shopifyBlacklistRule?.findUnique
+        ? this.deps.prisma.shopifyBlacklistRule.findUnique({ where: { id: 'singleton' } })
+        : Promise.resolve(null),
+      this.deps.prisma.shopifyCollection?.findMany
+        ? this.deps.prisma.shopifyCollection.findMany({
+            where: { shopifyId: { not: null }, toDelete: false },
+            select: { handle: true, shopifyId: true },
+          })
+        : Promise.resolve([]),
+      this.deps.prisma.productMapping?.findUnique
+        ? this.deps.prisma.productMapping.findUnique({ where: { zucchettiSku: sku } })
+        : Promise.resolve(null),
+      this.deps.prisma.elmarkProcessedProduct?.findMany
+        ? this.deps.prisma.elmarkProcessedProduct.findMany({
+            where: {
+              commercialDescHtml: { not: null },
+              OR: [{ sku }, { elmarkCode: manufacturerCode }, { elmarkCode: sku }],
+            },
+            select: { sku: true, elmarkCode: true, commercialDescHtml: true },
+          })
+        : Promise.resolve([]),
+      this.deps.variantPromoService.getActivePromoPriceMapForSkus([sku]),
+    ]);
+
+    const collectionByHandle = new Map<string, string>();
+    for (const c of collections || []) {
+      if (c.handle && c.shopifyId) {
+        collectionByHandle.set(c.handle, toCollectionGid(c.shopifyId));
+      }
+    }
+
+    const mappingBySku = new Map<string, any>();
+    if (mapping) {
+      mappingBySku.set(sku, mapping);
+      mappingBySku.set(sku.trim().toUpperCase(), mapping);
+    }
+
+    return {
+      lookups,
+      blacklistCtx: buildBlacklistContext(blacklistRule),
+      collectionByHandle,
+      mappingBySku,
+      elmarkHtmlMap: this.buildElmarkHtmlMap(elmarkRows || []),
+      activePromoLocks,
+    };
+  }
+
+  async syncSingleProduct(
     product: any,
-    skuToShopifyId: Map<string, { id: string; status: string }>
-  ): Promise<{ sku: string; action: 'created' | 'updated' | 'skipped' | 'error'; shopifyId?: string }> {
-    const sku = product.sku;
-    const existingProductData = skuToShopifyId.get(sku);
-    const existingId = existingProductData?.id;
+    skuToShopifyId: Map<string, { id: string; status: string; variantId?: string; inventoryItemId?: string }>,
+    batchCtx?: BatchSyncContext
+  ): Promise<{
+    sku: string;
+    action: 'created' | 'updated' | 'skipped' | 'error';
+    shopifyId?: string;
+    status?: 'ACTIVE' | 'DRAFT';
+    price?: number;
+    compareAtPrice?: number | null;
+  }> {
+    const sku = String(product.sku || '').trim();
+    const ctx = batchCtx ?? (await this.buildFallbackContextForSingleProduct(sku));
 
-    const tags: string[] = [];
-    if (product.brand) tags.push(`marca:${product.brand}`);
-    if (product.productGroup) tags.push(`gruppo:${product.productGroup}`);
-    if (product.family) tags.push(`famiglia:${product.family}`);
-    if (product.category) tags.push(`categoria:${product.category}`);
+    // 1. Traduzione tassonomia tramite lookups (parità 1:1 con V1 per le 5 Smart Collection SEO!)
+    const brandName = resolveLookupName(ctx.lookups.brands, product.brand);
+    const groupName = resolveLookupName(ctx.lookups.groups, product.productGroup);
+    const familyName = resolveLookupName(ctx.lookups.families, product.family);
+    const categoryName = resolveLookupName(ctx.lookups.categories, product.category);
 
-    if (product.keywords) {
-      const keywords = product.keywords.split(',').map((k: string) => k.trim()).filter((k: string) => k.length > 0);
-      tags.push(...keywords);
-    }
-
+    // 2. Parsing technicalDesc + generazione tag V1
     const { data: techData } = parseTechnicalDesc(product.technicalDesc);
-    for (const key of Object.keys(techData)) {
-       tags.push(techData[key]);
+    const tags = generateTags(product, ctx.lookups, techData);
+
+    // 3. Validazione requisiti pubblicazione Shopify (Foto + Stock + Blacklist)
+    const expectedOrderUrls = extractOrderedImageUrls(product);
+    const hasPhoto = expectedOrderUrls.length > 0;
+    const stockPr = Number(product.stock ?? 0);
+    const stockEk = Number(product.stockEk ?? 0);
+    const totalStock = stockPr + stockEk;
+    const hasStock = totalStock > 0;
+    const isBlacklisted = isProductBlacklisted(product, ctx.lookups, ctx.blacklistCtx);
+    const isValidForShopify = hasPhoto && hasStock && !isBlacklisted;
+
+    const existingProductData = skuToShopifyId.get(sku) ?? skuToShopifyId.get(sku.toUpperCase());
+    const existingMapping = ctx.mappingBySku.get(sku) ?? ctx.mappingBySku.get(sku.toUpperCase());
+    const rawExistingId = existingProductData?.id || product.shopifyId || existingMapping?.shopifyProductId;
+    const existingId = rawExistingId ? toProductGid(String(rawExistingId)) : undefined;
+
+    // Se l'articolo è nuovo su Shopify e non ha foto/stock (o è in blacklist), NON crearlo come ACTIVE né pubblicarlo!
+    if (!existingId && !isValidForShopify) {
+      log.info(
+        `⏭️ [SKIP] ${sku} — Nuovo articolo senza requisiti per Shopify (Foto: ${hasPhoto}, Stock: ${hasStock}, Blacklist: ${isBlacklisted})`,
+        { module: 'worker-shopify-push' }
+      );
+      return { sku, action: 'skipped' };
     }
 
-    const title = product.title || product.originalName || product.sku;
-    const bodyHtml = product.description || product.technicalDesc || '';
+    const targetStatus: 'ACTIVE' | 'DRAFT' = isValidForShopify ? 'ACTIVE' : 'DRAFT';
+    const title = String(product.title || product.originalName || sku).trim() || sku;
 
-    const metafields: any[] = [];
-    if (product.metaDescription) {
-      metafields.push({ namespace: 'global', key: 'description_tag', value: product.metaDescription, type: 'single_line_text_field' });
+    // 4. Descrizione HTML completa da ElmarkProcessedProduct.commercialDescHtml (se presente) + bilanciatore LIFO
+    const elmarkFullHtml = this.resolveElmarkCommercialHtml(sku, ctx.elmarkHtmlMap);
+    const rawHtml =
+      elmarkFullHtml && elmarkFullHtml.trim().length > 0
+        ? elmarkFullHtml
+        : product.description || product.technicalDesc || '';
+    const descriptionHtml = this.deps.sanitizeHtml(rawHtml);
+
+    // 5. Calcolo prezzo variante rispettando eventuale lock multi-giorno attivo (ShopifyVariantPromoLock)
+    const basePrice = Number(product.price || 0);
+    const activeLock = ctx.activePromoLocks.get(sku) ?? ctx.activePromoLocks.get(sku.toUpperCase()) ?? null;
+    const effectivePrice = this.deps.variantPromoService.computeEffectiveVariantPrice(basePrice, activeLock);
+
+    // 6. Costruzione Metafields V1 + V2 (senza chiavi duplicate nello stesso namespace)
+    const metafields: Array<{ namespace: string; key: string; value: string; type: string }> = [];
+    const seenMetafields = new Set<string>();
+    const addMetafield = (namespace: string, key: string, value: unknown, type: string = 'single_line_text_field') => {
+      if (value === undefined || value === null) return;
+      const strVal =
+        type === 'multi_line_text_field'
+          ? String(value).trim()
+          : String(value).replace(/[\r\n]+/g, ' ').trim();
+      if (!strVal) return;
+      const composite = `${namespace}.${key}`;
+      if (seenMetafields.has(composite)) return;
+      seenMetafields.add(composite);
+      metafields.push({ namespace, key, value: strVal, type });
+    };
+
+    if (brandName) addMetafield('custom', 'marca', brandName);
+    if (groupName) addMetafield('custom', 'gruppo', groupName);
+    if (familyName) addMetafield('custom', 'famiglia', familyName);
+    if (categoryName) addMetafield('custom', 'categoria', categoryName);
+    if (product.zucchettiCode) {
+      addMetafield('custom', 'codice_zucchetti', product.zucchettiCode);
+      addMetafield('zucchetti', 'codice_articolo_guid', product.zucchettiCode);
     }
-    if (product.title) {
-      metafields.push({ namespace: 'global', key: 'title_tag', value: product.title, type: 'single_line_text_field' });
-    }
+    if (product.unit) addMetafield('custom', 'unita_misura', product.unit);
+    if (product.priceList) addMetafield('custom', 'listino', product.priceList);
+    if (product.originalName) addMetafield('custom', 'nome_breve', product.originalName);
     if (product.technicalDesc) {
-      metafields.push({ namespace: 'custom', key: 'descrizione_tecnica', value: product.technicalDesc, type: 'multi_line_text_field' });
-    }
-    metafields.push({ namespace: 'zucchetti', key: 'codice_articolo_guid', value: product.zucchettiCode || '', type: 'single_line_text_field' });
-    if (product.originalName) {
-      metafields.push({ namespace: 'custom', key: 'nome_breve', value: product.originalName, type: 'single_line_text_field' });
-    }
-    for (const [key, value] of Object.entries(techData)) {
-      metafields.push({ namespace: 'custom', key, value, type: 'single_line_text_field' });
+      addMetafield('custom', 'scheda_tecnica', product.technicalDesc, 'multi_line_text_field');
     }
 
+    for (const [normalizedKey, value] of Object.entries(techData)) {
+      addMetafield('custom', normalizedKey, value, 'single_line_text_field');
+    }
+
+    // 7. Calcolo collezioni da prisma.shopifyCollection (parità 1:1 con V1)
+    const handles = new Set<string>();
+    if (groupName) handles.add(toHandle(groupName));
+    if (brandName) handles.add(toHandle(`marca-${brandName}`));
+    if (familyName) handles.add(toHandle(groupName ? `${groupName}-${familyName}` : familyName));
+    if (categoryName) {
+      if (groupName && familyName) handles.add(toHandle(`${groupName}-${familyName}-${categoryName}`));
+      else if (familyName) handles.add(toHandle(`${familyName}-${categoryName}`));
+      else if (groupName) handles.add(toHandle(`${groupName}-${categoryName}`));
+      else handles.add(toHandle(categoryName));
+    }
+
+    const collectionIds: string[] = [];
+    for (const h of handles) {
+      const cid = ctx.collectionByHandle.get(h);
+      if (cid && !collectionIds.includes(cid)) {
+        collectionIds.push(cid);
+      }
+    }
+
+    // 8. Costruzione ProductSetInput (GraphQL 2026-01)
     const productSetInput: any = {
       title,
-      descriptionHtml: bodyHtml,
-      vendor: product.brand || 'Archelia',
-      productType: product.family || '',
+      descriptionHtml,
+      vendor: brandName || 'Archelia',
+      productType: groupName || '',
       tags,
       metafields,
       seo: {
-        title: product.title || product.originalName,
+        title: product.title || product.originalName || title,
         description: product.metaDescription || '',
       },
-      status: 'ACTIVE',
+      status: targetStatus,
       productOptions: [{ name: 'Title', position: 1, values: [{ name: 'Default Title' }] }],
-      variants: [{
-        optionValues: [{ name: 'Default Title', optionName: 'Title' }],
-        price: parseFloat(String(product.price || 0)),
-        inventoryItem: {
-          sku: product.sku,
-          tracked: true,
+      variants: [
+        {
+          optionValues: [{ name: 'Default Title', optionName: 'Title' }],
+          price: effectivePrice.price,
+          compareAtPrice: effectivePrice.compareAtPrice,
+          inventoryItem: {
+            sku,
+            tracked: true,
+          },
+          ...(!product.isFlashPromoLock && (this.locationPr || this.locationEk)
+            ? {
+                inventoryQuantities: [
+                  ...(this.locationPr && stockPr >= 0
+                    ? [{ locationId: this.locationPr, name: 'available', quantity: stockPr }]
+                    : []),
+                  ...(this.locationEk && stockEk >= 0
+                    ? [{ locationId: this.locationEk, name: 'available', quantity: stockEk }]
+                    : []),
+                ],
+              }
+            : {}),
         },
-        ...(!product.isFlashPromoLock ? {
-          inventoryQuantities: [
-            ...(product.stock >= 0 ? [{ locationId: SHOPIFY_LOCATION_PR, name: 'available', quantity: product.stock }] : []),
-            ...(product.stockEk >= 0 ? [{ locationId: SHOPIFY_LOCATION_EK, name: 'available', quantity: product.stockEk }] : []),
-          ],
-        } : {}),
-      }],
+      ],
     };
+
+    if (collectionIds.length > 0) {
+      productSetInput.collections = collectionIds;
+    }
 
     if (existingId) {
       productSetInput.id = existingId;
     }
 
-    const MUTATION = `mutation($input: ProductSetInput!) {
-      productSet(input: $input, synchronous: true) {
+    const MUTATION = `mutation($input: ProductSetInput!, $sync: Boolean!) {
+      productSet(input: $input, synchronous: $sync) {
         product { id handle }
         userErrors { field message }
       }
     }`;
 
-    const res: any = await shopifyGraphQL<any>(MUTATION, { input: productSetInput }, this.storeType);
-    
-    if (res.productSet.userErrors.length > 0) {
-      throw new Error(res.productSet.userErrors.map((e: any) => `${e.field?.join('.')}: ${e.message}`).join(', '));
+    let res: any = await this.deps.graphql<any>(MUTATION, { input: productSetInput, sync: true }, this.storeType);
+    let userErrors: Array<{ field?: string[]; message: string }> = res?.productSet?.userErrors || [];
+
+    if (userErrors.some(e => String(e.message || '').includes('not stocked at the location'))) {
+      log.warn(
+        `⚠️ Magazzino non attivo su Shopify per ${sku}, riprovo productSet senza inventoryQuantities...`,
+        { module: 'worker-shopify-push' }
+      );
+      delete productSetInput.variants[0].inventoryQuantities;
+      res = await this.deps.graphql<any>(MUTATION, { input: productSetInput, sync: true }, this.storeType);
+      userErrors = res?.productSet?.userErrors || [];
     }
 
-    const productId = res.productSet.product.id;
+    if (userErrors.length > 0) {
+      throw new Error(userErrors.map(e => `${e.field?.join('.') || 'productSet'}: ${e.message}`).join(', '));
+    }
 
-    await this.uploadImages(productId, product);
+    const productGid = toProductGid(res?.productSet?.product?.id || existingId || '');
+    const productHandle: string | undefined = res?.productSet?.product?.handle || product.shopifyHandle || undefined;
 
-    await prisma.product.update({
-      where: { id: product.id },
+    // 9. Upload / verifica idempotente immagini con alt descrittivo e deduplica lastSyncedImageHash
+    const syncedImageHash = await this.uploadImages(
+      productGid,
+      product,
+      expectedOrderUrls,
+      title,
+      brandName,
+      existingMapping,
+      Boolean(existingId)
+    );
+
+    // 10. Salvataggio coerente GID + shopifyStatus UPPERCASE ('ACTIVE' | 'DRAFT') su Product
+    await this.deps.prisma.product.update({
+      where: product.id ? { id: product.id } : { sku },
       data: {
-        shopifyId: productId.replace('gid://shopify/Product/', ''),
-        shopifyStatus: 'active'
-      }
+        shopifyId: productGid,
+        ...(productHandle ? { shopifyHandle: productHandle } : {}),
+        shopifyStatus: targetStatus,
+      },
     });
 
+    // 11. Pubblicazione su Online Store (escluso POS) SOLO se valido (con foto, stock > 0 e non in blacklist)
+    if (isValidForShopify) {
+      await this.publishProduct(productGid, sku);
+    }
+
+    // 12. Se il prodotto aveva un lock promo attivo e il listino Zucchetti è variato, allinea il lock DB
+    if (
+      effectivePrice.isPromoLocked &&
+      effectivePrice.appliedLockId &&
+      this.deps.prisma.shopifyVariantPromoLock?.update &&
+      activeLock &&
+      (activeLock.originalPrice !== basePrice || activeLock.promoPrice !== effectivePrice.price)
+    ) {
+      await this.deps.prisma.shopifyVariantPromoLock.update({
+        where: { id: effectivePrice.appliedLockId },
+        data: {
+          originalPrice: basePrice,
+          promoPrice: effectivePrice.price,
+        },
+      });
+    }
+
+    // 13. Persistenza atomica ProductMapping (incluso lastSyncedImageHash restituito da uploadImages)
     const dotIndex = sku.indexOf('.');
     const manufacturerCode = dotIndex !== -1 ? sku.substring(dotIndex + 1) : sku;
 
-    await prisma.productMapping.upsert({
+    const hashPayload = JSON.stringify({
+      title,
+      descriptionHtml,
+      vendor: brandName || 'Archelia',
+      productType: groupName || '',
+      tags,
+      seoTitle: product.title || product.originalName || title,
+      seoDesc: product.metaDescription || '',
+      techData,
+      price: effectivePrice.price,
+      compareAtPrice: effectivePrice.compareAtPrice,
+      stock: totalStock,
+      expectedOrderUrls,
+      brand: brandName,
+      group: groupName,
+      family: familyName,
+      category: categoryName,
+      unit: product.unit,
+      priceList: product.priceList,
+      zucchettiCode: product.zucchettiCode,
+      isValidForShopify,
+    });
+    const currentHash = crypto.createHash('md5').update(hashPayload).digest('hex');
+
+    const resolvedImageHash = hasPhoto ? (syncedImageHash ?? existingMapping?.lastSyncedImageHash ?? null) : null;
+
+    const upsertedMapping = await this.deps.prisma.productMapping.upsert({
       where: { zucchettiSku: sku },
       update: {
-        shopifyProductId: productId.replace('gid://shopify/Product/', ''),
-        lastSyncedPrice: product.price,
-        lastSyncedStock: product.stock + product.stockEk,
+        shopifyProductId: productGid,
+        lastSyncedPrice: basePrice,
+        lastSyncedStock: totalStock,
+        lastDataHash: currentHash,
         manufacturerCode,
+        ...(hasPhoto
+          ? resolvedImageHash
+            ? { lastSyncedImageHash: resolvedImageHash }
+            : {}
+          : { lastSyncedImageHash: null }),
       },
       create: {
-        shopifyProductId: productId.replace('gid://shopify/Product/', ''),
         zucchettiSku: sku,
-        lastSyncedPrice: product.price,
-        lastSyncedStock: product.stock + product.stockEk,
+        shopifyProductId: productGid,
+        lastSyncedPrice: basePrice,
+        lastSyncedStock: totalStock,
+        lastDataHash: currentHash,
         manufacturerCode,
+        ...(resolvedImageHash ? { lastSyncedImageHash: resolvedImageHash } : {}),
       },
     });
 
-    return { sku, action: existingId ? 'updated' : 'created', shopifyId: productId };
+    ctx.mappingBySku.set(sku, upsertedMapping);
+    ctx.mappingBySku.set(sku.toUpperCase(), upsertedMapping);
+    skuToShopifyId.set(sku, {
+      ...(existingProductData || {}),
+      id: productGid,
+      status: targetStatus,
+    });
+
+    return {
+      sku,
+      action: existingId ? 'updated' : 'created',
+      shopifyId: productGid,
+      status: targetStatus,
+      price: effectivePrice.price,
+      compareAtPrice: effectivePrice.compareAtPrice,
+    };
   }
 
-  private async uploadImages(productId: string, product: any): Promise<void> {
-    const allUrls: string[] = [];
+  /**
+   * Gestisce l'upload/allineamento idempotente delle immagini Shopify:
+   * - Usa `alt = "{Titolo Prodotto} - {Brand}"` (`buildDescriptiveMediaAlt`) e `computeMediaSyncHash`.
+   * - Se `lastSyncedImageHash` combacia già su un prodotto esistente, ritorna subito (0 chiamate media, 0 re-upload).
+   * - Se le foto su Shopify combaciano in numero ma hanno un vecchio URL in `altText` (V1) oppure è variato solo il testo `alt`,
+   *   esegue `productUpdateMedia` in-place senza cancellare/ricaricare i file.
+   * - Nei nuovi upload invia `alt: expectedAlt` e restituisce `expectedHash` per il salvataggio atomico su `ProductMapping`.
+   */
+  private async uploadImages(
+    productId: string,
+    product: any,
+    expectedOrderUrls: string[],
+    title: string,
+    brandName: string | null,
+    existingMapping: any,
+    wasExistingProduct: boolean
+  ): Promise<string | null> {
+    if (expectedOrderUrls.length === 0) return null;
 
-    if (product.imageUrl) allUrls.push(product.imageUrl);
+    const expectedAlt = this.deps.buildMediaAlt(title, brandName);
+    const expectedHash = this.deps.computeMediaHash(expectedOrderUrls, expectedAlt);
 
-    if (product.imageUrls && Array.isArray(product.imageUrls)) {
-      for (const url of product.imageUrls) {
-        if (typeof url === 'string' && !allUrls.includes(url)) {
-          allUrls.push(url);
-        }
-      }
+    // Fast-path 1: prodotto già esistente su Shopify (stesso GID) e hash immagini + alt invariato
+    if (
+      wasExistingProduct &&
+      (!existingMapping?.shopifyProductId || toProductGid(existingMapping.shopifyProductId) === productId) &&
+      existingMapping?.lastSyncedImageHash === expectedHash
+    ) {
+      return expectedHash;
     }
-
-    if (allUrls.length > 1) {
-      allUrls.sort((a, b) => {
-        const da = decodeURIComponent(a);
-        const db = decodeURIComponent(b);
-        const ma = da.match(/\((\d+)\)/); 
-        const mb = db.match(/\((\d+)\)/); 
-        return (ma ? parseInt(ma[1],10) : 0) - (mb ? parseInt(mb[1],10) : 0);
-      });
-    }
-
-    if (allUrls.length === 0) return;
 
     try {
-      const expectedOrderUrls = allUrls.map(url => {
-        let fixedUrl = url;
-        if (fixedUrl.includes('res.cloudinary.com') && !fixedUrl.includes('/f_webp')) {
-          fixedUrl = fixedUrl.replace('/image/upload/', '/image/upload/f_webp,q_auto/');
-        }
-        const hasExtension = /\.(jpg|jpeg|png|gif|webp|svg|bmp|tiff)(\?.*)?$/i.test(fixedUrl);
-        if (!hasExtension) fixedUrl += '.webp';
-        fixedUrl = fixedUrl.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
-        return fixedUrl;
-      });
-
-      const existingRes = await shopifyGraphQL<any>(`query ProductMedia($productId: ID!) {
-        product(id: $productId) {
-          media(first: 50) {
-            edges {
-              node {
-                ... on MediaImage { id image { altText } }
-                ... on Video { id }
-                ... on Model3d { id }
-                ... on ExternalVideo { id }
+      const existingRes = await this.deps.graphql<any>(
+        `query ProductMedia($productId: ID!) {
+          product(id: $productId) {
+            media(first: 50) {
+              edges {
+                node {
+                  ... on MediaImage { id image { altText } }
+                  ... on Video { id }
+                  ... on Model3d { id }
+                  ... on ExternalVideo { id }
+                }
               }
             }
           }
+        }`,
+        { productId },
+        this.storeType
+      );
+
+      const existingMedia: Array<{ id: string; image?: { altText?: string | null } }> =
+        existingRes?.product?.media?.edges?.map((e: any) => e.node).filter(Boolean) || [];
+
+      const sameCountAndAllImages =
+        existingMedia.length === expectedOrderUrls.length &&
+        existingMedia.length > 0 &&
+        existingMedia.every(m => Boolean(m.id));
+
+      if (sameCountAndAllImages) {
+        const allHaveExpectedAlt = existingMedia.every(m => (m.image?.altText ?? '') === expectedAlt);
+
+        // Fast-path 2a: primo popolamento hash su prodotto che aveva già alt descrittivo pulito
+        if (!existingMapping?.lastSyncedImageHash && allHaveExpectedAlt) {
+          return expectedHash;
         }
-      }`, { productId }, this.storeType);
 
-      const existingMedia = existingRes.product?.media?.edges?.map((e: any) => e.node) || [];
-
-      let isPerfectMatch = existingMedia.length === expectedOrderUrls.length;
-      if (isPerfectMatch) {
+        // Verifica se le foto attuali su Shopify sono le stesse (vecchio alt=URL V1, oppure alt precedente con stessi URL)
+        let matchesLegacyUrlOrder = true;
         for (let i = 0; i < expectedOrderUrls.length; i++) {
           const shopifyAlt = existingMedia[i].image?.altText || '';
           const expectedUrl = expectedOrderUrls[i];
-          try {
-            if (decodeURIComponent(shopifyAlt) !== decodeURIComponent(expectedUrl)) {
-              isPerfectMatch = false;
-              break;
-            }
-          } catch {
-            if (shopifyAlt !== expectedUrl) {
-              isPerfectMatch = false;
-              break;
+          let sameUrl = shopifyAlt === expectedUrl;
+          if (!sameUrl) {
+            try {
+              sameUrl = decodeURIComponent(shopifyAlt) === decodeURIComponent(expectedUrl);
+            } catch {
+              sameUrl = false;
             }
           }
+          if (!sameUrl) {
+            matchesLegacyUrlOrder = false;
+            break;
+          }
+        }
+
+        const allHaveRawUrlAlt =
+          !existingMapping?.lastSyncedImageHash &&
+          existingMedia.every(m => this.deps.isRawUrlAlt(m.image?.altText));
+
+        const firstShopifyAlt = existingMedia[0]?.image?.altText ?? '';
+        const allShareSameAlt = existingMedia.every(m => (m.image?.altText ?? '') === firstShopifyAlt);
+        const onlyAltChanged =
+          Boolean(existingMapping?.lastSyncedImageHash) &&
+          allShareSameAlt &&
+          this.deps.computeMediaHash(expectedOrderUrls, firstShopifyAlt) === existingMapping.lastSyncedImageHash;
+
+        // Fast-path 2b: aggiorna solo `alt` in-place tramite productUpdateMedia senza cancellare né ricaricare i file!
+        if ((matchesLegacyUrlOrder || allHaveRawUrlAlt || onlyAltChanged) && !allHaveExpectedAlt) {
+          const updateInputs = existingMedia.map(m => ({
+            id: m.id,
+            alt: expectedAlt,
+          }));
+
+          const updRes = await this.deps.graphql<any>(
+            `mutation ProductUpdateMedia($productId: ID!, $media: [UpdateMediaInput!]!) {
+              productUpdateMedia(productId: $productId, media: $media) {
+                media { id alt }
+                mediaUserErrors { field message }
+              }
+            }`,
+            { productId, media: updateInputs },
+            this.storeType
+          );
+
+          const updErrors = updRes?.productUpdateMedia?.mediaUserErrors || [];
+          if (updErrors.length === 0) {
+            return expectedHash;
+          }
+          log.warn(
+            `⚠️ ${product.sku} productUpdateMedia warning (${updErrors
+              .map((e: any) => e.message)
+              .join('; ')}), fallback a ricreazione media`,
+            { module: 'worker-shopify-push' }
+          );
         }
       }
 
-      if (isPerfectMatch) return;
-
+      // 3. Discrepanza URL/numero foto o nuovo prodotto: sostituisce media e imposta alt descrittivo
       if (existingMedia.length > 0) {
-        const mediaIdsToDelete = existingMedia.map((m: any) => m.id);
-        const delRes = await shopifyGraphQL<any>(`mutation productDeleteMedia($productId: ID!, $mediaIds: [ID!]!) {
-          productDeleteMedia(productId: $productId, mediaIds: $mediaIds) {
-            mediaUserErrors { message }
-          }
-        }`, { productId, mediaIds: mediaIdsToDelete }, this.storeType);
+        const mediaIdsToDelete = existingMedia.map(m => m.id);
+        const delRes = await this.deps.graphql<any>(
+          `mutation productDeleteMedia($productId: ID!, $mediaIds: [ID!]!) {
+            productDeleteMedia(productId: $productId, mediaIds: $mediaIds) {
+              mediaUserErrors { field message }
+            }
+          }`,
+          { productId, mediaIds: mediaIdsToDelete },
+          this.storeType
+        );
+        const delErrors = delRes?.productDeleteMedia?.mediaUserErrors || [];
+        if (delErrors.length > 0) {
+          log.warn(
+            `⚠️ ${product.sku} eliminazione media warning: ${delErrors.map((e: any) => e.message).join('; ')}`,
+            { module: 'worker-shopify-push' }
+          );
+        }
       }
 
       const mediaInputs = expectedOrderUrls.map(url => ({
         originalSource: url,
         mediaContentType: 'IMAGE',
-        alt: url
+        alt: expectedAlt,
       }));
 
-      const addRes = await shopifyGraphQL<any>(`mutation ProductCreateMedia($productId: ID!, $media: [CreateMediaInput!]!) {
-        productCreateMedia(productId: $productId, media: $media) {
-          mediaUserErrors { message }
-        }
-      }`, { productId, media: mediaInputs }, this.storeType);
+      const addRes = await this.deps.graphql<any>(
+        `mutation ProductCreateMedia($productId: ID!, $media: [CreateMediaInput!]!) {
+          productCreateMedia(productId: $productId, media: $media) {
+            media { ... on MediaImage { id status } }
+            mediaUserErrors { field message }
+          }
+        }`,
+        { productId, media: mediaInputs },
+        this.storeType
+      );
 
-      if (addRes.productCreateMedia.mediaUserErrors.length > 0) {
-        const errors = addRes.productCreateMedia.mediaUserErrors.map((e: any) => e.message).join('; ');
+      const createErrors = addRes?.productCreateMedia?.mediaUserErrors || [];
+      if (createErrors.length > 0) {
+        const errors = createErrors.map((e: any) => e.message).join('; ');
         log.error(`❌ ${product.sku} immagini errore: ${errors}`, { module: 'worker-shopify-push' });
+        return existingMapping?.lastSyncedImageHash ?? null;
       }
+
+      return expectedHash;
     } catch (error: any) {
       log.error(`❌ Errore upload immagini ${product.sku}: ${error.message}`, { module: 'worker-shopify-push' });
+      return existingMapping?.lastSyncedImageHash ?? null;
     }
   }
 }
-

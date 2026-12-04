@@ -516,7 +516,9 @@ model ProductMapping {
   /// Ultimo peso lordo sincronizzato
   lastSyncedWeight Float?
   /// Hash dei dati per sync differenziale
-  lastDataHash     String?
+  lastDataHash        String?
+  /// Hash MD5 degli URL immagini ordinati per deduplica Shopify senza usare altText
+  lastSyncedImageHash String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1441,4 +1443,57 @@ model InboundSupplierDocumentRow {
   @@index([documentId])
   @@index([zucchettiSku])
   @@map("inbound_supplier_document_rows")
+}
+
+// === PROMOZIONI SHOPIFY: LOCK PREZZI VARIANTI & REGISTRO SCONTI ===
+
+/// Lock prezzi variante per campagne multi-giorno compare_at_price e protezione sync Zucchetti
+model ShopifyVariantPromoLock {
+  id               String    @id @default(cuid())
+  sku              String
+  shopifyProductId String
+  shopifyVariantId String
+  metaobjectId     String
+  promoTitle       String
+  /// 'PERCENTAGE' | 'FIXED'
+  discountType     String
+  discountValue    Float
+  originalPrice    Float
+  promoPrice       Float
+  startsAt         DateTime
+  endsAt           DateTime?
+  /// 'SCHEDULED' | 'ACTIVE' | 'RESTORED' | 'CANCELLED'
+  status           String    @default("SCHEDULED")
+  activatedAt      DateTime?
+  restoredAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([sku, status])
+  @@index([metaobjectId])
+  @@index([status, startsAt])
+  @@index([status, endsAt])
+  @@map("shopify_variant_promo_locks")
+}
+
+/// Registro centrale promozioni Shopify (Metaobject <-> DiscountId / VariantCompareAt)
+model ShopifyPromotionRegistry {
+  id                   String    @id @default(cuid())
+  metaobjectId         String    @unique
+  handle               String?
+  title                String
+  promoType            String
+  shopifyDiscountId    String?
+  isCodeDiscount       Boolean   @default(false)
+  usesVariantCompareAt Boolean   @default(false)
+  combinesWith         Json?
+  startsAt             DateTime
+  endsAt               DateTime?
+  status               String    @default("ACTIVE")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([status, endsAt])
+  @@index([shopifyDiscountId])
+  @@map("shopify_promotion_registry")
 }

@@ -1,0 +1,264 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { env, isDatabaseSafeToWrite, log } from '@archelia/core';
+import { prisma } from '@archelia/database';
+
+/**
+ * Fallback embedded del Service Worker Archelia Web Push.
+ * Garantisce SEMPRE HTTP 200 OK (mai 404) anche nei container Docker multi-stage
+ * compilati in `dist/` qualora la cartella `public/` non sia presente sul filesystem.
+ */
+export const ARCHELIA_SW_JS_FALLBACK = `self.addEventListener("install", (event) => {
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener("push", function (event) {
+  if (event.data) {
+    try {
+      const data = event.data.json();
+      const options = {
+        body: data.body,
+        icon: data.icon || "https://cdn.shopify.com/s/files/1/0815/9985/6966/files/archelia-logo.png",
+        image: data.image,
+        data: {
+          url: data.url || "/"
+        },
+        requireInteraction: true
+      };
+
+      event.waitUntil(
+        self.registration.showNotification(data.title || "Archelia", options)
+      );
+    } catch (e) {
+      console.error("Errore parse Push Payload:", e);
+    }
+  }
+});
+
+self.addEventListener("notificationclick", function (event) {
+  event.notification.close();
+
+  const targetUrl = event.notification.data && event.notification.data.url
+    ? event.notification.data.url
+    : "/";
+
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (clientList) {
+      for (let i = 0; i < clientList.length; i++) {
+        let client = clientList[i];
+        if (client.url.includes(targetUrl) && "focus" in client) {
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetUrl);
+      }
+    })
+  );
+});
+`;
+
+const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+let cachedServiceWorkerSource: string | null = null;
+
+export function getServiceWorkerSource(): string {
+  if (cachedServiceWorkerSource) {
+    return cachedServiceWorkerSource;
+  }
+
+  const candidatePaths = [
+    path.resolve(moduleDir, '../../public/archelia-sw.js'),
+    path.resolve(moduleDir, '../public/archelia-sw.js'),
+    path.resolve(process.cwd(), 'public/archelia-sw.js'),
+    path.resolve(process.cwd(), 'apps/webhook-receiver/public/archelia-sw.js'),
+  ];
+
+  for (const candidate of candidatePaths) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const content = fs.readFileSync(candidate, 'utf8');
+        if (content && content.trim().length > 0) {
+          cachedServiceWorkerSource = content;
+          return cachedServiceWorkerSource;
+        }
+      }
+    } catch {
+      // Fallback silenzioso ai candidati successivi o costante embedded
+    }
+  }
+
+  cachedServiceWorkerSource = ARCHELIA_SW_JS_FALLBACK;
+  return cachedServiceWorkerSource;
+}
+
+interface WebPushSubscribeBody {
+  deviceId?: string;
+  subscription?: {
+    endpoint?: string;
+    keys?: {
+      auth?: string;
+      p256dh?: string;
+      [key: string]: unknown;
+    };
+    expirationTime?: number | null;
+  };
+  customerEmail?: string | null;
+}
+
+function parseJsonBodySafe(raw: unknown): WebPushSubscribeBody {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as WebPushSubscribeBody) : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof raw === 'object') {
+    return raw as WebPushSubscribeBody;
+  }
+  return {};
+}
+
+const SW_ROUTES = [
+  '/archelia-sw.js',
+  '/apps/archelia/archelia-sw.js',
+  '/apps/:subpath/archelia-sw.js',
+  '/a/:subpath/archelia-sw.js',
+  '/api/push/archelia-sw.js',
+  '/community/:subpath/archelia-sw.js',
+  '/tools/:subpath/archelia-sw.js',
+] as const;
+
+const SUBSCRIBE_ROUTES = [
+  '/api/push/subscribe',
+  '/apps/archelia/api/push/subscribe',
+  '/apps/:subpath/api/push/subscribe',
+  '/a/:subpath/api/push/subscribe',
+  '/community/:subpath/api/push/subscribe',
+  '/tools/:subpath/api/push/subscribe',
+] as const;
+
+const VAPID_PUBLIC_KEY_ROUTES = [
+  '/api/push/vapid-public-key',
+  '/apps/archelia/api/push/vapid-public-key',
+  '/apps/:subpath/api/push/vapid-public-key',
+  '/a/:subpath/api/push/vapid-public-key',
+  '/community/:subpath/api/push/vapid-public-key',
+  '/tools/:subpath/api/push/vapid-public-key',
+] as const;
+
+export async function webPushProxyRoutes(app: FastifyInstance) {
+  const serveServiceWorker = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const swContent = getServiceWorkerSource();
+    return reply
+      .status(200)
+      .header('Service-Worker-Allowed', '/')
+      .header('Content-Type', 'application/javascript; charset=utf-8')
+      .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+      .send(swContent);
+  };
+
+  for (const routePath of SW_ROUTES) {
+    app.get(routePath, serveServiceWorker);
+  }
+
+  const handleSubscribe = async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const data = parseJsonBodySafe(request.body);
+      const deviceId = typeof data.deviceId === 'string' ? data.deviceId.trim() : '';
+      const endpoint =
+        data.subscription && typeof data.subscription.endpoint === 'string'
+          ? data.subscription.endpoint.trim()
+          : '';
+
+      if (!deviceId || !data.subscription || !endpoint) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Dati incompleti per la sottoscrizione.',
+        });
+      }
+
+      const normalizedEmail =
+        typeof data.customerEmail === 'string' && data.customerEmail.trim().length > 0
+          ? data.customerEmail.trim()
+          : null;
+
+      if (!isDatabaseSafeToWrite()) {
+        log.info(
+          `[WebPushProxy][DRY-RUN] Upsert sottoscrizione push bloccato su DB non-dev (deviceId=${deviceId})`,
+          { module: 'webhook-receiver' }
+        );
+        return reply.status(200).send({ success: true, dryRun: true });
+      }
+
+      await prisma.webPushSubscription.upsert({
+        where: { deviceId },
+        update: {
+          endpoint,
+          keys: (data.subscription.keys ?? {}) as any,
+          customerEmail: normalizedEmail,
+        },
+        create: {
+          deviceId,
+          endpoint,
+          keys: (data.subscription.keys ?? {}) as any,
+          customerEmail: normalizedEmail,
+        },
+      });
+
+      return reply.status(200).send({ success: true });
+    } catch (err: any) {
+      log.error(`[WebPushProxy] Errore Sottoscrizione WebPush: ${err.message}`, {
+        error: err,
+        module: 'webhook-receiver',
+      });
+      return reply.status(500).send({
+        success: false,
+        error: err.message || 'Errore interno sottoscrizione push',
+      });
+    }
+  };
+
+  for (const routePath of SUBSCRIBE_ROUTES) {
+    app.post(routePath, handleSubscribe);
+  }
+
+  const handleVapidPublicKey = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const vapidPublicKey = String(env.VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || '').trim();
+    return reply
+      .status(200)
+      .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+      .send({
+        success: true,
+        configured: vapidPublicKey.length > 0,
+        publicKey: vapidPublicKey,
+        vapidPublicKey,
+      });
+  };
+
+  for (const routePath of VAPID_PUBLIC_KEY_ROUTES) {
+    app.get(routePath, handleVapidPublicKey);
+  }
+
+  app.get('/api/push/diagnostics', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const vapidPublicKey = String(env.VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || '').trim();
+    const vapidPrivateKey = String(env.VAPID_PRIVATE_KEY || process.env.VAPID_PRIVATE_KEY || '').trim();
+    const vapidConfigured = vapidPublicKey.length > 0 && vapidPrivateKey.length > 0;
+
+    return reply.status(200).send({
+      service: 'webhook-receiver',
+      swReady: true,
+      vapidConfigured,
+      vapidPublicKey: vapidPublicKey ? `${vapidPublicKey.slice(0, 20)}...` : 'MANCANTE',
+      status: vapidConfigured ? '✅ Pronto' : '❌ VAPID Keys mancanti su Railway',
+    });
+  });
+}

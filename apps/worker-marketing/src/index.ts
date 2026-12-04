@@ -1,27 +1,57 @@
-import { Worker } from 'bullmq';
+import { Worker, Job } from 'bullmq';
 import { log, env, createRedisConnection } from '@archelia/core';
 import { CartSyncJob } from './jobs/CartSyncJob.js';
+import { StorefrontSpyJob } from './jobs/StorefrontSpyJob.js';
 import { EmailSenderJob } from './jobs/EmailSenderJob.js';
 import { PushNotificationJob } from './jobs/PushNotificationJob.js';
 import { ManualPushJob } from './jobs/ManualPushJob.js';
 import { JobPlanter } from './utils/JobPlanter.js';
 import { MarketingScheduler } from './scheduler.js';
 
-const connection = createRedisConnection();
+export async function dispatchTrackingJob(job: Job) {
+  log.info(`Elaborazione job tracking: ${job.name} (ID: ${job.id})`, { module: 'worker-marketing' });
+
+  const hasAppCartEnvelope =
+    Boolean(job.data) &&
+    typeof job.data === 'object' &&
+    'cartData' in job.data &&
+    (job.data as any).cartData !== undefined &&
+    (job.data as any).customerId !== undefined;
+
+  if (job.name === 'app-cart-sync' || ((job.name === 'cart-update' || job.name === 'checkout-update') && hasAppCartEnvelope)) {
+    return await CartSyncJob.process(job);
+  }
+
+  if (
+    job.name === 'custom-cart-spy' ||
+    job.name === 'custom-browse-spy' ||
+    job.name === 'analytics-spy' ||
+    job.name === 'metaobject-update' ||
+    job.name === 'cart-update' ||
+    job.name === 'checkout-update' ||
+    job.name === 'checkout-create'
+  ) {
+    return await StorefrontSpyJob.process(job);
+  }
+
+  log.warn(`Job name non gestito dal worker marketing (tracking): ${job.name}`, {
+    module: 'worker-marketing',
+  });
+  return { ignored: true, jobName: job.name };
+}
 
 async function startWorkers() {
+  const connection = createRedisConnection();
   log.info('📣 Avvio Worker Marketing...', { module: 'worker-marketing' });
 
-  // 1. Worker per il Tracking di Shopify (es. Cart Sync)
-  const trackingWorker = new Worker('shopify-tracking', async (job) => {
-    log.info(`Elaborazione job tracking: ${job.name} (ID: ${job.id})`, { module: 'worker-marketing' });
-
-    if (job.name === 'app-cart-sync' || job.name === 'cart-update' || job.name === 'checkout-update') {
-      return await CartSyncJob.process(job);
-    }
-
-    log.warn(`Job name non gestito dal worker marketing (tracking): ${job.name}`);
-  }, { connection: connection as any });
+  // 1. Worker per il Tracking di Shopify (Cart Sync, Storefront Spies, Analytics, Metaobject Delete)
+  const trackingWorker = new Worker(
+    'shopify-tracking',
+    async (job) => {
+      return await dispatchTrackingJob(job);
+    },
+    { connection: connection as any }
+  );
 
   trackingWorker.on('completed', (job) => {
     log.info(`✅ Job ${job.name} completato con successo`, { module: 'worker-marketing' });
@@ -69,7 +99,9 @@ async function startWorkers() {
   setTimeout(() => MarketingScheduler.processPendingJobs(), 2000);
 }
 
-startWorkers().catch(err => {
-  log.fatal(`Errore irreversibile avvio worker: ${err.message}`, { error: err, module: 'worker-marketing' });
-  process.exit(1);
-});
+if (process.env.ARCHELIA_SKIP_WORKER_AUTOSTART !== 'true') {
+  startWorkers().catch(err => {
+    log.fatal(`Errore irreversibile avvio worker: ${err.message}`, { error: err, module: 'worker-marketing' });
+    process.exit(1);
+  });
+}

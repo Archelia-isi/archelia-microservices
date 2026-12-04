@@ -5,6 +5,9 @@ import path from 'path';
 // Risolve il .env dalla root del monorepo
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
+const parseEnvBoolean = (val: unknown): boolean =>
+  val === true || String(val || '').trim().toLowerCase() === 'true' || String(val || '').trim() === '1';
+
 const envSchema = z.object({
   PORT: z.coerce.number().default(3000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -62,17 +65,15 @@ const envSchema = z.object({
   API_PUBLIC_URL: z.string().default('https://api-gateway-production-2ec6.up.railway.app'),
 
   ENABLE_GLOBAL_WRITES: z
-    .preprocess(
-      (val) => val === true || String(val || '').trim().toLowerCase() === 'true' || String(val || '').trim() === '1',
-      z.boolean()
-    )
+    .preprocess(parseEnvBoolean, z.boolean())
+    .default(false),
+
+  ENABLE_LISTINI_ERP_WRITES: z
+    .preprocess(parseEnvBoolean, z.boolean())
     .default(false),
 
   ENABLE_SDR_LIVE_OUTREACH: z
-    .preprocess(
-      (val) => val === true || String(val || '').trim().toLowerCase() === 'true' || String(val || '').trim() === '1',
-      z.boolean()
-    )
+    .preprocess(parseEnvBoolean, z.boolean())
     .default(false),
 
   SDR_TEST_INTERCEPT_EMAIL: z.string().default(''),
@@ -106,6 +107,26 @@ function loadEnv() {
 
 export const env = loadEnv();
 export type Env = z.infer<typeof envSchema>;
+
+const bootRawGlobalWrites = process.env.ENABLE_GLOBAL_WRITES;
+const bootRawListiniErpWrites = process.env.ENABLE_LISTINI_ERP_WRITES;
+
+/**
+ * Restituisce `true` ESCLUSIVAMENTE quando ENTRAMBE `ENABLE_GLOBAL_WRITES` ed `ENABLE_LISTINI_ERP_WRITES`
+ * sono esplicitamente `true`. Isola e protegge l'app "Listini & Carichi Zucchetti" in modalità Dry-Run
+ * anche quando `ENABLE_GLOBAL_WRITES=true` viene abilitato per lo switch live da V1 a V2.
+ */
+export function isListiniErpWriteEnabled(): boolean {
+  const globalEnabled =
+    process.env.ENABLE_GLOBAL_WRITES !== bootRawGlobalWrites
+      ? parseEnvBoolean(process.env.ENABLE_GLOBAL_WRITES)
+      : Boolean(env.ENABLE_GLOBAL_WRITES);
+  const listiniEnabled =
+    process.env.ENABLE_LISTINI_ERP_WRITES !== bootRawListiniErpWrites
+      ? parseEnvBoolean(process.env.ENABLE_LISTINI_ERP_WRITES)
+      : Boolean(env.ENABLE_LISTINI_ERP_WRITES);
+  return Boolean(globalEnabled && listiniEnabled);
+}
 
 export function isDatabaseSafeToWrite(): boolean {
   if (env.ENABLE_GLOBAL_WRITES) return true;

@@ -1,40 +1,157 @@
-import { FastifyInstance, FastifyRequest } from 'fastify';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'crypto';
 import { env, log } from '@archelia/core';
-import { 
-  shopifyProductsQueue, 
-  shopifyOrdersQueue, 
-  shopifyCustomersQueue, 
-  shopifyTrackingQueue 
+import {
+  shopifyProductsQueue,
+  shopifyOrdersQueue,
+  shopifyCustomersQueue,
+  shopifyTrackingQueue,
 } from '@archelia/core';
 
-// Utility per validare HMAC di Shopify
-function verifyShopifyWebhook(request: FastifyRequest): boolean {
-  const hmacHeader = request.headers['x-shopify-hmac-sha256'] as string;
-  const rawBody = (request as any).rawBody; // Aggiunto da fastify-raw-body
-  // Usa SHOPIFY_WEBHOOK_SECRET oppure fallback a SHOPIFY_CLIENT_SECRET per le App Personalizzate
-  const secret = env.SHOPIFY_WEBHOOK_SECRET || env.SHOPIFY_CLIENT_SECRET;
+const BROWSER_SPY_NAMES = ['custom_cart_spy', 'custom_browse_spy', 'analytics_spy'] as const;
+type BrowserSpyName = (typeof BROWSER_SPY_NAMES)[number];
 
-  if (!hmacHeader || !rawBody || !secret) {
+const BROWSER_SPY_PATH_REGEX =
+  /^(?:\/(?:apps|a|community|tools)\/[^/]+)?(?:\/api\/webhooks\/shopify)?\/(custom_cart_spy|custom_browse_spy|analytics_spy)$/i;
+
+export function getCleanPathname(rawUrl: string): string {
+  const withoutQuery = (rawUrl || '').split('?')[0] || '';
+  const trimmed = withoutQuery.replace(/\/+$/, '');
+  return trimmed.length > 0 ? trimmed : '/';
+}
+
+/**
+ * Riconosce i 3 endpoint browser spy (chiamati via fetch/sendBeacon dal tema Shopify senza HMAC),
+ * inclusi eventuali prefissi App Proxy (/apps/:subpath/..., /a/:subpath/..., ecc.) e query string.
+ */
+export function isBrowserSpyPath(rawUrl: string): boolean {
+  const pathname = getCleanPathname(rawUrl);
+  if (
+    pathname === '/custom_cart_spy' ||
+    pathname === '/custom_browse_spy' ||
+    pathname === '/analytics_spy'
+  ) {
+    return false;
+  }
+  return BROWSER_SPY_PATH_REGEX.test(pathname);
+}
+
+function getHeaderString(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0] || '';
+  return typeof value === 'string' ? value : '';
+}
+
+function parseSpyBody(request: FastifyRequest): Record<string, any> {
+  const candidates = [request.body, (request as any).rawBody];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    if (typeof raw === 'object' && !Buffer.isBuffer(raw)) {
+      return raw as Record<string, any>;
+    }
+    const str = Buffer.isBuffer(raw) ? raw.toString('utf8') : typeof raw === 'string' ? raw : '';
+    if (str.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(str);
+        if (parsed && typeof parsed === 'object') {
+          return parsed as Record<string, any>;
+        }
+      } catch {
+        // Ignora e prova candidato successivo
+      }
+    }
+  }
+  return {};
+}
+
+function extractClientIp(request: FastifyRequest): string {
+  const forwarded = getHeaderString(request.headers['x-forwarded-for']);
+  if (forwarded) {
+    const firstIp = forwarded.split(',')[0]?.trim();
+    if (firstIp) return firstIp;
+  }
+  const realIp = getHeaderString(request.headers['x-real-ip']).trim();
+  if (realIp) return realIp;
+  return request.ip || request.socket?.remoteAddress || '';
+}
+
+/**
+ * Utility Dual-Secret per validare HMAC di Shopify:
+ * - Webhook Admin UI (Settings -> Notifications): firmati con `SHOPIFY_WEBHOOK_SECRET`
+ * - Webhook OAuth App (`carts/update`, `carts/create`): firmati con `SHOPIFY_CLIENT_SECRET`
+ * Accetta la richiesta se combacia in tempo costante (`crypto.timingSafeEqual`) con almeno uno dei due.
+ */
+export function verifyShopifyWebhook(request: FastifyRequest): boolean {
+  const hmacHeader = getHeaderString(request.headers['x-shopify-hmac-sha256']).trim();
+  const rawBody = (request as any).rawBody; // Aggiunto da fastify-raw-body
+
+  const secrets = Array.from(
+    new Set(
+      [
+        env.SHOPIFY_WEBHOOK_SECRET,
+        env.SHOPIFY_CLIENT_SECRET,
+        process.env.SHOPIFY_WEBHOOK_SECRET,
+        process.env.SHOPIFY_CLIENT_SECRET,
+      ]
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter((s) => s.length > 0)
+    )
+  );
+
+  const hasRawBody = typeof rawBody === 'string' || Buffer.isBuffer(rawBody);
+
+  if (!hmacHeader || !hasRawBody || secrets.length === 0) {
     log.warn('HMAC header, rawBody, or secret missing', { module: 'webhook-receiver' });
     return false;
   }
 
-  const generatedHash = crypto
-    .createHmac('sha256', secret)
-    .update(rawBody, 'utf8')
-    .digest('base64');
+  const bodyBuffer = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody, 'utf8');
+  const providedHmacBuf = Buffer.from(hmacHeader, 'utf8');
 
-  return generatedHash === hmacHeader;
+  for (const secret of secrets) {
+    const generatedHash = crypto.createHmac('sha256', secret).update(bodyBuffer).digest('base64');
+    const expectedHmacBuf = Buffer.from(generatedHash, 'utf8');
+
+    if (
+      expectedHmacBuf.length === providedHmacBuf.length &&
+      crypto.timingSafeEqual(expectedHmacBuf, providedHmacBuf)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function buildBrowserSpyRoutes(spyName: BrowserSpyName): string[] {
+  return [
+    `/api/webhooks/shopify/${spyName}`,
+    `/apps/archelia/api/webhooks/shopify/${spyName}`,
+    `/apps/:subpath/api/webhooks/shopify/${spyName}`,
+    `/a/:subpath/api/webhooks/shopify/${spyName}`,
+    `/community/:subpath/api/webhooks/shopify/${spyName}`,
+    `/tools/:subpath/api/webhooks/shopify/${spyName}`,
+    `/apps/archelia/${spyName}`,
+    `/apps/:subpath/${spyName}`,
+    `/a/:subpath/${spyName}`,
+    `/community/:subpath/${spyName}`,
+    `/tools/:subpath/${spyName}`,
+  ];
 }
 
 export async function shopifyWebhooksRoutes(app: FastifyInstance) {
-  
-  // Hook globale per tutte le rotte sotto /api/webhooks/shopify
+  // Hook globale per tutte le rotte sotto /api/webhooks/shopify (esclusi i 3 browser spy)
   app.addHook('preHandler', async (request, reply) => {
-    if (request.url.startsWith('/api/webhooks/shopify')) {
+    if (isBrowserSpyPath(request.url)) {
+      return;
+    }
+
+    const pathname = getCleanPathname(request.url);
+    if (pathname.startsWith('/api/webhooks/shopify')) {
       if (!verifyShopifyWebhook(request)) {
-        log.warn('Unauthorized Shopify Webhook request', { url: request.url, module: 'webhook-receiver' });
+        log.warn('Unauthorized Shopify Webhook request', {
+          url: request.url,
+          module: 'webhook-receiver',
+        });
         return reply.status(401).send({ error: 'Unauthorized HMAC' });
       }
     }
@@ -51,15 +168,24 @@ export async function shopifyWebhooksRoutes(app: FastifyInstance) {
     return reply.status(200).send({ success: true });
   });
 
-  // --- Metaobjects (General purpose updates) ---
+  // --- Metaobjects (General purpose updates + Hard Delete sconti/lock) ---
   app.post('/api/webhooks/shopify/metaobject-update', async (request, reply) => {
-    await shopifyTrackingQueue.add('metaobject-update', request.body);
+    const topic = getHeaderString(request.headers['x-shopify-topic']);
+    await shopifyTrackingQueue.add('metaobject-update', {
+      topic,
+      payload: request.body,
+    });
     return reply.status(200).send({ success: true });
   });
 
-  // --- Orders ---
+  // --- Orders (create + paid alias con deduplica su shopifyOrderId nel worker) ---
   app.post('/api/webhooks/shopify/orders/create', async (request, reply) => {
     await shopifyOrdersQueue.add('order-create', request.body);
+    return reply.status(200).send({ success: true });
+  });
+
+  app.post('/api/webhooks/shopify/orders/paid', async (request, reply) => {
+    await shopifyOrdersQueue.add('order-paid', request.body);
     return reply.status(200).send({ success: true });
   });
 
@@ -90,25 +216,59 @@ export async function shopifyWebhooksRoutes(app: FastifyInstance) {
     return reply.status(200).send({ success: true });
   });
 
-  // --- Carts ---
-  app.post('/api/webhooks/shopify/carts/update', async (request, reply) => {
+  // --- Carts (OAuth webhooks carts/update e carts/create registrati su archelia-2.myshopify.com) ---
+  const handleNativeCartWebhook = async (request: FastifyRequest, reply: FastifyReply) => {
     await shopifyTrackingQueue.add('cart-update', request.body);
     return reply.status(200).send({ success: true });
-  });
+  };
 
-  // --- Spies (Custom pixel events) ---
-  app.post('/api/webhooks/shopify/custom_cart_spy', async (request, reply) => {
-    await shopifyTrackingQueue.add('custom-cart-spy', request.body);
-    return reply.status(200).send({ success: true });
-  });
+  app.post('/api/webhooks/shopify/carts/update', handleNativeCartWebhook);
+  app.post('/api/webhooks/shopify/carts/create', handleNativeCartWebhook);
 
-  app.post('/api/webhooks/shopify/custom_browse_spy', async (request, reply) => {
-    await shopifyTrackingQueue.add('custom-browse-spy', request.body);
+  // --- Spies (Custom browser/theme events — esenti da HMAC + alias App Proxy) ---
+  const handleCustomCartSpy = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseSpyBody(request);
+    await shopifyTrackingQueue.add('custom-cart-spy', body);
     return reply.status(200).send({ success: true });
-  });
+  };
 
-  app.post('/api/webhooks/shopify/analytics_spy', async (request, reply) => {
-    await shopifyTrackingQueue.add('analytics-spy', request.body);
+  const handleCustomBrowseSpy = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseSpyBody(request);
+    await shopifyTrackingQueue.add('custom-browse-spy', body);
     return reply.status(200).send({ success: true });
-  });
+  };
+
+  const handleAnalyticsSpy = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseSpyBody(request);
+    const ip = extractClientIp(request);
+    const userAgent = getHeaderString(request.headers['user-agent']);
+    const country =
+      getHeaderString(request.headers['cf-ipcountry']) ||
+      getHeaderString(request.headers['x-country-code']) ||
+      getHeaderString(request.headers['x-vercel-ip-country']) ||
+      null;
+    const city =
+      getHeaderString(request.headers['cf-ipcity']) ||
+      getHeaderString(request.headers['x-vercel-ip-city']) ||
+      null;
+
+    await shopifyTrackingQueue.add('analytics-spy', {
+      body,
+      ip,
+      userAgent,
+      country,
+      city,
+    });
+    return reply.status(200).send({ success: true });
+  };
+
+  for (const routePath of buildBrowserSpyRoutes('custom_cart_spy')) {
+    app.post(routePath, handleCustomCartSpy);
+  }
+  for (const routePath of buildBrowserSpyRoutes('custom_browse_spy')) {
+    app.post(routePath, handleCustomBrowseSpy);
+  }
+  for (const routePath of buildBrowserSpyRoutes('analytics_spy')) {
+    app.post(routePath, handleAnalyticsSpy);
+  }
 }
