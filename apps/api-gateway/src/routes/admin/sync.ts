@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { authenticate, requireAdmin } from '../auth.js';
-import { log, redis } from '@archelia/core';
+import { log, redis, shopifyPromoQueue } from '@archelia/core';
 import { Queue } from 'bullmq';
 
 const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any });
@@ -36,20 +36,28 @@ export async function adminSyncRoutes(app: FastifyInstance) {
     log.info(`🚀 [Admin] Richiesta trigger sync: ${type}`, { payload: body, module: 'api-gateway:sync' });
 
     if (type === 'import-products') {
-      await zucchettiQueue.add('zucchetti-pull', { command: 'IMPORT_PRODUCTS' });
+      await zucchettiQueue.add('IMPORT_PRODUCTS', { command: 'IMPORT_PRODUCTS', source: 'admin-sync' });
     } else if (type === 'sync-stock') {
-      await zucchettiQueue.add('zucchetti-pull', { command: 'SYNC_INVENTORY' });
+      await zucchettiQueue.add('SYNC_INVENTORY', { command: 'SYNC_INVENTORY', source: 'admin-sync' });
     } else if (type === 'sync-prices') {
-      await zucchettiQueue.add('zucchetti-pull', { command: 'SYNC_PRICING' });
+      await zucchettiQueue.add('SYNC_PRICING', { command: 'SYNC_PRICING', source: 'admin-sync' });
+    } else if (type === 'sync-images') {
+      await zucchettiQueue.add('SYNC_IMAGES', { command: 'SYNC_IMAGES', source: 'admin-sync' });
     } else if (type === 'sync-shopify') {
-      await shopifyQueue.add('SYNC_ALL_PRODUCTS', {});
+      await shopifyQueue.add('SYNC_ALL_PRODUCTS', { command: 'SYNC_ALL_PRODUCTS', source: 'admin-sync' });
     } else if (type === 'sync-shopify-stock') {
-      await shopifyQueue.add('SYNC_STOCK_ONLY', {});
+      await shopifyQueue.add('SYNC_STOCK_ONLY', { command: 'SYNC_STOCK_ONLY', source: 'admin-sync' });
+    } else if (type === 'sync-shopify-diff-stock') {
+      await shopifyQueue.add('SYNC_DIFFERENTIAL_STOCK', { command: 'SYNC_DIFFERENTIAL_STOCK', source: 'admin-sync' });
+    } else if (type === 'sync-shopify-diff-prices') {
+      await shopifyQueue.add('SYNC_DIFFERENTIAL_PRICES', { command: 'SYNC_DIFFERENTIAL_PRICES', source: 'admin-sync' });
     } else if (type === 'sync-shopify-barcodes') {
-      await shopifyQueue.add('SYNC_BARCODES_ONLY', {});
+      await shopifyQueue.add('SYNC_BARCODES_ONLY', { command: 'SYNC_BARCODES_ONLY', source: 'admin-sync' });
     } else if (type === 'clean-promos') {
-      const promoQueue = new Queue('shopify-promo', { connection: redis as any });
-      await promoQueue.add('promo-commands', { command: 'CLEANUP_EXPIRED_PROMOS' });
+      await shopifyPromoQueue.add('CLEANUP_EXPIRED_PROMOS', {
+        command: 'CLEANUP_EXPIRED_PROMOS',
+        source: 'admin-sync',
+      });
     } else {
       log.warn(`Trigger per ${type} non ancora implementato su BullMQ. Coda simulata.`);
       return reply.status(400).send({ error: `Tipo sync "${type}" non supportato.` });

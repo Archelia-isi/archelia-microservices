@@ -173,7 +173,7 @@ export default async function infinityRoutes(fastify: FastifyInstance) {
   // POST /api/admin/infinity/sync-now
   fastify.post('/sync-now', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      await zucchettiQueue.add('ZUCCHETTI_INFINITY_DB', { source: 'manual' }, {
+      await zucchettiQueue.add('ZUCCHETTI_INFINITY_DB', { command: 'ZUCCHETTI_INFINITY_DB', source: 'manual' }, {
         removeOnComplete: true,
         removeOnFail: 10
       });

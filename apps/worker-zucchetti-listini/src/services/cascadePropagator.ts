@@ -1,4 +1,4 @@
-import { env, isDatabaseSafeToWrite, shopifyProductsQueue } from '@archelia/core';
+import { env, isDatabaseSafeToWrite, shopifyCommandsQueue } from '@archelia/core';
 import { prisma, type Product, type ElmarkProcessedProduct } from '@archelia/database';
 import {
   syncProductToTypesense,
@@ -535,22 +535,22 @@ export async function propagateSkuBatchDownstream(
 
   const retailChangedSkus = Array.from(retailChangedSkusSet);
 
-  // 4. Accodamento variazioni Retail a shopifyProductsQueue (@archelia/core)
+  // 4. Accodamento variazioni Retail a shopifyCommandsQueue (consumata da worker-shopify-push)
   if (retailChangedSkus.length > 0) {
     if (env.ENABLE_GLOBAL_WRITES) {
-      await shopifyProductsQueue.add('SYNC_DIFFERENTIAL_PRICES', {
+      await shopifyCommandsQueue.add('SYNC_DIFFERENTIAL_PRICES', {
         skus: retailChangedSkus,
         storeType: 'RETAIL',
         triggeredBy: 'worker-zucchetti-listini',
       });
       result.shopifyRetailQueued = retailChangedSkus.length;
       workerLog.info(
-        `Accodati ${retailChangedSkus.length} SKU su shopifyProductsQueue per aggiornamento prezzi/stock Retail`,
+        `Accodati ${retailChangedSkus.length} SKU su shopifyCommandsQueue per aggiornamento prezzi/stock Retail`,
         { skus: retailChangedSkus, persistToDb: true }
       );
     } else {
       workerLog.info(
-        `[DRY-RUN SHOPIFY] Saltato invio live a shopifyProductsQueue per ${retailChangedSkus.length} SKU Retail (ENABLE_GLOBAL_WRITES=false)`,
+        `[DRY-RUN SHOPIFY] Saltato invio live a shopifyCommandsQueue per ${retailChangedSkus.length} SKU Retail (ENABLE_GLOBAL_WRITES=false)`,
         { skus: retailChangedSkus, persistToDb: true }
       );
     }

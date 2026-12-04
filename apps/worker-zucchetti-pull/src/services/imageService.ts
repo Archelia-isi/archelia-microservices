@@ -1,143 +1,144 @@
-import { logger } from '@archelia/core';
-import { prisma } from '@archelia/database';
-import { v2 as cloudinary } from 'cloudinary';
+import { env, imageService as coreImageService, logger } from '@archelia/core';
+import { prisma, Prisma } from '@archelia/database';
 
-// Configure Cloudinary with environment variables
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET
-});
+function sameStringArray(a: unknown, b: string[]): boolean {
+  if (!Array.isArray(a)) return b.length === 0;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (String(a[i] || '') !== b[i]) return false;
+  }
+  return true;
+}
 
-const CLOUDINARY_CLOUD = process.env.CLOUDINARY_CLOUD_NAME || 'dikvomlhu';
-const CLOUDINARY_FOLDER = 'prodotti';
-
-type ImageMap = Record<string, string[]>;
-
-class ImageService {
-  private imageMap: ImageMap | null = null;
-  private normalizedMap: Map<string, string[]> | null = null;
-
-  async loadImageMap(): Promise<ImageMap> {
-    if (this.imageMap) return this.imageMap;
-
-    try {
-      const resource = await cloudinary.api.resource(`${CLOUDINARY_FOLDER}/mappa_immagini.json`, { resource_type: 'raw' });
-      const versionedUrl = `https://res.cloudinary.com/${CLOUDINARY_CLOUD}/raw/upload/v${resource.version}/${CLOUDINARY_FOLDER}/mappa_immagini.json`;
-      
-      logger.info(`📸 Download mappa immagini (v${resource.version}) da ${versionedUrl}...`);
-      const response = await fetch(versionedUrl);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      this.imageMap = await response.json() as ImageMap;
-
-      this.normalizedMap = new Map();
-      for (const [key, value] of Object.entries(this.imageMap)) {
-        this.normalizedMap.set(key.toUpperCase(), value);
-      }
-
-      const articoli = Object.keys(this.imageMap).length;
-      const totImmagini = Object.values(this.imageMap).reduce((s, arr) => s + arr.length, 0);
-      logger.info(`📸 Mappa immagini caricata: ${articoli} articoli, ${totImmagini} immagini`);
-      return this.imageMap;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Errore Sconosciuto';
-      logger.error(`❌ Errore download mappa immagini: ${msg}`);
-      this.imageMap = {};
-      this.normalizedMap = new Map();
-      return this.imageMap;
-    }
+class ZucchettiImageSyncService {
+  async loadImageMap() {
+    return coreImageService.loadImageMap();
   }
 
-  async reloadImageMap(): Promise<ImageMap> {
-    this.imageMap = null;
-    this.normalizedMap = null;
-    return this.loadImageMap();
+  async reloadImageMap() {
+    return coreImageService.reloadImageMap();
   }
 
   extractShortCode(sku: string): string {
-    if (!sku) return '';
-
-    if (sku.includes('.')) {
-      const beforeDot = sku.split('.')[0];
-      return beforeDot.replace(/[^a-zA-Z0-9]/g, '');
-    }
-
-    if (sku.includes('-')) {
-      const beforeDash = sku.split('-')[0];
-      return beforeDash.replace(/[^a-zA-Z0-9]/g, '');
-    }
-
-    const prefixMatch = sku.match(/^([A-Za-z]{1,4}\d{1,3})/);
-    if (prefixMatch) {
-      return prefixMatch[1];
-    }
-
-    return sku.replace(/[^a-zA-Z0-9]/g, '');
+    return coreImageService.extractShortCode(sku);
   }
 
   buildImageUrl(publicId: string): string {
-    const encodedId = publicId.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
-    return `https://res.cloudinary.com/${CLOUDINARY_CLOUD}/image/upload/f_webp,q_auto/${encodedId}.webp`;
+    return coreImageService.buildImageUrl(publicId);
   }
 
   async getImagesForSku(sku: string): Promise<string[]> {
-    await this.loadImageMap();
-    if (!this.normalizedMap) return [];
-
-    const shortCode = this.extractShortCode(sku);
-    if (!shortCode) return [];
-
-    const publicIds = this.normalizedMap.get(shortCode.toUpperCase());
-    if (!publicIds || publicIds.length === 0) return [];
-
-    const filtered = publicIds.filter(pid => {
-      const hasParentheses = /\(.*\)/.test(pid);
-      const isOne = /\(1\)\s*$/.test(pid);
-      return hasParentheses && !isOne;
-    });
-
-    return filtered.map(pid => this.buildImageUrl(pid));
+    return coreImageService.getImagesForSku(sku);
   }
 
   /**
-   * Main cron job process: Fetches images map and updates local products with URLs.
+   * Sincronizzazione differenziale sicura delle immagini Cloudinary sui prodotti DB:
+   * - Usa le credenziali centralizzate di `@archelia/core`.
+   * - Se la mappa Cloudinary è vuota (errore rete/API), interrompe con errore SENZA mai azzerare `imageUrl` sul DB.
+   * - Preserva eventuali immagini non-Cloudinary (es. URL Elmark) se uno SKU non è presente su `mappa_immagini.json`.
+   * - Aggiorna in batch solo i prodotti le cui immagini sono effettivamente cambiate.
    */
   async syncImages() {
-    logger.info('📸 Inizio sync immagini da Cloudinary...');
-    await this.reloadImageMap();
-    
-    // Fetch all products from Neon DB
-    const products = await prisma.product.findMany({ select: { id: true, sku: true } });
-    
+    logger.info('📸 Inizio sync differenziale immagini da Cloudinary...');
+
+    if (!env.ENABLE_GLOBAL_WRITES) {
+      logger.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass sync immagini su Neon per sicurezza.');
+      return { total: 0, withImages: 0, withoutImages: 0, updated: 0, skipped: 0, errors: 0 };
+    }
+
+    const loadedMap = await coreImageService.reloadImageMap();
+    const mapKeysCount = Object.keys(loadedMap || {}).length;
+    if (mapKeysCount === 0) {
+      throw new Error(
+        'Mappa immagini Cloudinary vuota o non raggiungibile: sync interrotto per proteggere le immagini esistenti sul DB.'
+      );
+    }
+
+    const products = await prisma.product.findMany({
+      select: { id: true, sku: true, imageUrl: true, imageUrls: true },
+    });
+
     let withImages = 0;
     let withoutImages = 0;
-    
-    logger.info(`Trovati ${products.length} prodotti locali da verificare.`);
-    
+    let updated = 0;
+    let skipped = 0;
+    let errors = 0;
+
+    const pendingUpdates: Array<{
+      id: string;
+      imageUrl: string | null;
+      imageUrls: string[] | typeof Prisma.DbNull;
+    }> = [];
+
     for (const product of products) {
-      const urls = await this.getImagesForSku(product.sku);
-      
-      await prisma.product.update({
-        where: { id: product.id },
-        data: { 
-          imageUrl: urls[0] || null, 
-          imageUrls: urls.length > 0 ? urls : undefined 
-        },
-      });
-      
+      const urls = await coreImageService.getImagesForSku(product.sku);
+
       if (urls.length > 0) {
         withImages++;
+        const nextPrimary = urls[0];
+        const unchanged =
+          product.imageUrl === nextPrimary && sameStringArray(product.imageUrls, urls);
+
+        if (unchanged) {
+          skipped++;
+        } else {
+          pendingUpdates.push({
+            id: product.id,
+            imageUrl: nextPrimary,
+            imageUrls: urls,
+          });
+        }
       } else {
         withoutImages++;
+        const currentUrl = typeof product.imageUrl === 'string' ? product.imageUrl.trim() : '';
+        const isExistingCloudinaryProdotti =
+          currentUrl.includes('res.cloudinary.com') && currentUrl.includes('/prodotti/');
+
+        // Azzera solo se prima puntava a un'immagine Cloudinary `/prodotti/` ora rimossa dalla mappa;
+        // non toccare mai URL esterni (es. Elmark) o prodotti già privi di foto.
+        if (isExistingCloudinaryProdotti) {
+          pendingUpdates.push({
+            id: product.id,
+            imageUrl: null,
+            imageUrls: Prisma.DbNull,
+          });
+        } else {
+          skipped++;
+        }
       }
     }
-    
-    const result = { total: products.length, withImages, withoutImages, updated: withImages };
+
+    const CONCURRENCY = 20;
+    for (let i = 0; i < pendingUpdates.length; i += CONCURRENCY) {
+      const batch = pendingUpdates.slice(i, i + CONCURRENCY);
+      const settled = await Promise.allSettled(
+        batch.map((u) =>
+          prisma.product.update({
+            where: { id: u.id },
+            data: {
+              imageUrl: u.imageUrl,
+              imageUrls: u.imageUrls,
+            },
+          })
+        )
+      );
+      for (const s of settled) {
+        if (s.status === 'fulfilled') updated++;
+        else errors++;
+      }
+    }
+
+    const result = {
+      total: products.length,
+      withImages,
+      withoutImages,
+      updated,
+      skipped,
+      errors,
+    };
     logger.info(`📸 Sync immagini completato! Risultato: ${JSON.stringify(result)}`);
     return result;
   }
 }
 
-export const imageService = new ImageService();
+export const imageService = new ZucchettiImageSyncService();

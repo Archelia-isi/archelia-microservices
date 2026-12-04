@@ -210,18 +210,32 @@ export async function shopifyWebhooksRoutes(app: FastifyInstance) {
     return reply.status(200).send({ success: true });
   });
 
-  // --- Orders (create + paid alias con deduplica su shopifyOrderId nel worker + chiusura Flash Deal istantanea) ---
+  // --- Orders (create + paid alias con deduplica su shopifyOrderId nel worker + chiusura Flash Deal istantanea + risoluzione carrelli marketing) ---
   app.post('/api/webhooks/shopify/orders/create', async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, any>;
+    const orderId = body?.id ? String(body.id) : undefined;
     await Promise.all([
       shopifyOrdersQueue.add('order-create', request.body),
+      shopifyTrackingQueue.add('order-completed', request.body, {
+        ...(orderId ? { jobId: `order-completed-${orderId}` } : {}),
+        removeOnComplete: 100,
+        removeOnFail: 100,
+      }),
       enqueueDebouncedAutoPromoSync('orders/create'),
     ]);
     return reply.status(200).send({ success: true });
   });
 
   app.post('/api/webhooks/shopify/orders/paid', async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, any>;
+    const orderId = body?.id ? String(body.id) : undefined;
     await Promise.all([
       shopifyOrdersQueue.add('order-paid', request.body),
+      shopifyTrackingQueue.add('order-completed', request.body, {
+        ...(orderId ? { jobId: `order-completed-${orderId}` } : {}),
+        removeOnComplete: 100,
+        removeOnFail: 100,
+      }),
       enqueueDebouncedAutoPromoSync('orders/paid'),
     ]);
     return reply.status(200).send({ success: true });

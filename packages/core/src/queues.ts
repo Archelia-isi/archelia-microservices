@@ -86,6 +86,7 @@ export interface SdrDispatchBatchJobPayload {
 // Dichiarazione Code (Queues) Globali
 // ==========================================
 
+export const shopifyCommandsQueue = new Queue('shopify-commands', queueOptions);
 export const shopifyProductsQueue = new Queue('shopify-products', queueOptions);
 export const shopifyOrdersQueue = new Queue('shopify-orders', queueOptions);
 export const shopifyCustomersQueue = new Queue('shopify-customers', queueOptions);

@@ -201,6 +201,8 @@ export class StorefrontSpyJob {
         return await this.processNativeCartUpdate(job.data);
       case 'checkout-update':
         return await this.processNativeCheckoutUpdate(job.data);
+      case 'order-completed':
+        return await this.processOrderCompleted(job.data);
       case 'checkout-create':
         log.info(
           '[StorefrontSpyJob] Webhook checkout-create ricevuto (in attesa di checkout-update per dati completi).',
@@ -1279,6 +1281,158 @@ export class StorefrontSpyJob {
       throw e;
     } finally {
       setTimeout(() => marketingSyncLocks.delete(email), 5000);
+    }
+  }
+
+  /**
+   * 7. Webhook `orders/create` / `orders/paid` (`order-completed` — Parità V1 `webhooks.ts` righe 496-564):
+   * Risolve i carrelli abbandonati pendenti, cancella i reminder email/evergreen obsoleti e innesta Winback + Evergreen.
+   */
+  static async processOrderCompleted(rawOrder: any) {
+    const order = parseJsonObjectSafe(rawOrder) || {};
+    const email =
+      (typeof order.customer?.email === 'string' && order.customer.email.trim()) ||
+      (typeof order.email === 'string' && order.email.trim()) ||
+      null;
+    const customerId = normalizeShopifyNumericCustomerId(order.customer?.id);
+    const orderIdStr = order.id !== undefined && order.id !== null ? String(order.id).trim() : '';
+    const orderName = String(order.name || order.order_number || orderIdStr || '').trim();
+    const orderTotal = parseFloat(order.total_price || order.current_total_price || '0') || 0;
+
+    if (!email) {
+      return { received: true, skipped: true, reason: 'missing_customer_email' };
+    }
+
+    if (!isDatabaseSafeToWrite()) {
+      return { received: true, dryRun: true };
+    }
+
+    try {
+      // Deduplica tra orders/create e orders/paid sullo stesso orderId
+      if (orderIdStr) {
+        const alreadyRecorded = await prisma.marketingEvent.findFirst({
+          where: {
+            eventType: 'PURCHASE',
+            customerEmail: email,
+            payload: { path: ['orderId'], equals: orderIdStr },
+          },
+          select: { id: true },
+        });
+        if (alreadyRecorded) {
+          return { received: true, deduplicated: true, eventId: alreadyRecorded.id };
+        }
+      }
+
+      const [openCheckouts, openBrowse, openPurchases] = await Promise.all([
+        prisma.marketingEvent.findMany({
+          where: { customerEmail: email, eventType: 'CHECKOUT_STARTED', resolved: false },
+          select: { id: true },
+        }),
+        prisma.marketingEvent.findMany({
+          where: { customerEmail: email, eventType: 'PRODUCT_VIEWED', resolved: false },
+          select: { id: true },
+        }),
+        prisma.marketingEvent.findMany({
+          where: { customerEmail: email, eventType: 'PURCHASE', resolved: false },
+          select: { id: true },
+        }),
+      ]);
+
+      await Promise.all([
+        prisma.marketingEvent.updateMany({
+          where: {
+            customerEmail: email,
+            eventType: { in: ['CHECKOUT_STARTED', 'PRODUCT_VIEWED', 'PURCHASE'] },
+            resolved: false,
+          },
+          data: { resolved: true },
+        }),
+        openCheckouts.length > 0
+          ? prisma.marketingJob.deleteMany({
+              where: {
+                jobType: 'ABANDONED_CART_EMAIL',
+                status: 'PENDING',
+                eventId: { in: openCheckouts.map((e) => e.id) },
+              },
+            })
+          : Promise.resolve(),
+        openBrowse.length > 0
+          ? prisma.marketingJob.deleteMany({
+              where: {
+                jobType: 'BROWSE_ABANDONMENT_EMAIL',
+                status: 'PENDING',
+                eventId: { in: openBrowse.map((e) => e.id) },
+              },
+            })
+          : Promise.resolve(),
+        openPurchases.length > 0
+          ? prisma.marketingJob.deleteMany({
+              where: {
+                jobType: 'WINBACK_EMAIL',
+                status: 'PENDING',
+                eventId: { in: openPurchases.map((e) => e.id) },
+              },
+            })
+          : Promise.resolve(),
+        prisma.marketingJob.deleteMany({
+          where: { jobType: 'EVERGREEN_EMAIL', status: 'PENDING', event: { customerEmail: email } },
+        }),
+      ]);
+
+      const purchaseEvent = await prisma.marketingEvent.create({
+        data: {
+          eventType: 'PURCHASE',
+          customerId: customerId || null,
+          customerEmail: email,
+          customerPhone: order.customer?.phone || order.billing_address?.phone || null,
+          payload: { orderId: orderIdStr, orderName, amount: orderTotal },
+        },
+      });
+
+      const mktConfig =
+        (await prisma.marketingSettings.findUnique({ where: { id: 'marketing_config' } })) ||
+        ({} as any);
+
+      if (mktConfig.metaCapiEnabled !== false) {
+        await prisma.marketingJob.create({
+          data: {
+            jobType: 'META_CAPI_SYNC',
+            status: 'PENDING',
+            scheduledFor: new Date(),
+            eventId: purchaseEvent.id,
+          },
+        });
+      }
+
+      if (mktConfig.winbackEnabled !== false) {
+        const winbackSteps = parseSequenceSteps(mktConfig.winbackSequence);
+        const jobsToCreate = winbackSteps
+          .filter((s) => s.delayDays > 0)
+          .map((step) => ({
+            jobType: 'WINBACK_EMAIL',
+            status: 'PENDING' as const,
+            scheduledFor: new Date(Date.now() + step.delayDays * 24 * 60 * 60 * 1000),
+            eventId: purchaseEvent.id,
+            templateId: step.templateId,
+          }));
+        if (jobsToCreate.length > 0) {
+          await prisma.marketingJob.createMany({ data: jobsToCreate });
+        }
+      }
+
+      await this.safePlantEvergreen(email, purchaseEvent.id);
+
+      log.info(
+        `🎯 [StorefrontSpyJob] Ordine ${orderName} completato per ${email}: carrelli pendenti risolti, Winback attivato.`,
+        { module: 'worker-marketing' }
+      );
+      return { received: true, eventId: purchaseEvent.id };
+    } catch (e: any) {
+      log.error(`❌ Errore in processOrderCompleted (${email}): ${e.message}`, {
+        error: e,
+        module: 'worker-marketing',
+      });
+      throw e;
     }
   }
 }

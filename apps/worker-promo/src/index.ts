@@ -364,7 +364,6 @@ export interface PromoWorkerDeps {
 }
 
 let activeMarketingQueue: Queue | null = null;
-let activeEqQueue: Queue | null = null;
 
 export async function runTypesensePromoSync(trigger: string): Promise<{ synced: number; failed: number }> {
   try {
@@ -374,9 +373,6 @@ export async function runTypesensePromoSync(trigger: string): Promise<{ synced: 
       `✅ syncPromotionsToTypesense completato (${trigger}): synced=${syncRes.synced}, failed=${syncRes.failed}`,
       { module: 'worker-promo' }
     );
-    if (activeEqQueue) {
-      await activeEqQueue.add('SYNC_PROMO_TYPESENSE', { trigger }).catch(() => undefined);
-    }
     return syncRes;
   } catch (err: any) {
     log.error(
@@ -416,8 +412,12 @@ export async function processPromoWorkerJob(
 ): Promise<any> {
   const lifecycleService = deps.autoPromoLifecycleService ?? autoPromoLifecycleService;
   const supervisorRunner = deps.runGeminiSupervisor ?? runGeminiSupervisor;
+  const effectiveJobName =
+    jobName === 'promo-commands' && typeof jobData?.command === 'string'
+      ? jobData.command
+      : jobName;
 
-  switch (jobName) {
+  switch (effectiveJobName) {
     case 'CREATE_MANUAL_PROMO': {
       const incomingData = (jobData ?? {}) as Record<string, any>;
       const payload = buildManualPromoPayload(incomingData);
@@ -586,6 +586,33 @@ export async function processPromoWorkerJob(
  * 4) 0 1 * * *   -> RUN_AUTO_PROMO_BRAIN (Brain AI Notturno)
  */
 export async function setupCronJobs(promoQueue: Queue): Promise<void> {
+  // Pulizia preventiva di eventuali vecchi repeatable duplicati senza timezone Europe/Rome (es. UTC legacy)
+  if (
+    typeof promoQueue.getRepeatableJobs === 'function' &&
+    typeof promoQueue.removeRepeatableByKey === 'function'
+  ) {
+    try {
+      const expectedByJobName = new Map<string, { pattern: string; tz: string }>(
+        Object.values(PROMO_WORKER_CRON_SCHEDULES).map((c) => [c.jobName, { pattern: c.pattern, tz: c.tz }])
+      );
+      const existingRepeatables = await promoQueue.getRepeatableJobs();
+      for (const rj of existingRepeatables) {
+        const expected = expectedByJobName.get(rj.name);
+        if (expected && (rj.tz !== expected.tz || rj.pattern !== expected.pattern)) {
+          await promoQueue.removeRepeatableByKey(rj.key);
+          log.info(
+            `🧹 Rimosso repeatable legacy duplicato su shopify-promo: ${rj.name} (${rj.pattern} tz=${rj.tz || 'UTC'})`,
+            { module: 'worker-promo' }
+          );
+        }
+      }
+    } catch (err: any) {
+      log.warn(`Avviso pulizia repeatable legacy in setupCronJobs: ${err?.message || String(err)}`, {
+        module: 'worker-promo',
+      });
+    }
+  }
+
   await promoQueue.add(
     PROMO_WORKER_CRON_SCHEDULES.VARIANT_LOCKS_LIFECYCLE.jobName,
     {},
@@ -656,7 +683,6 @@ if (process.env.WORKER_PROMO_SKIP_BOOT !== 'true') {
   const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
 
   activeMarketingQueue = new Queue('marketing-queue', { connection: connection as any });
-  activeEqQueue = new Queue('equalizzatore-queue', { connection: connection as any });
   const shopifyPromoQueue = new Queue('shopify-promo', { connection: connection as any });
 
   log.info('🎁 Worker Promo in avvio...', { module: 'worker-promo' });
@@ -693,7 +719,6 @@ if (process.env.WORKER_PROMO_SKIP_BOOT !== 'true') {
       worker.close(),
       shopifyPromoQueue.close(),
       activeMarketingQueue?.close(),
-      activeEqQueue?.close(),
     ]);
     await connection.quit().catch(() => undefined);
     process.exit(0);

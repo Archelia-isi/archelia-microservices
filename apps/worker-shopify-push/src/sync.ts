@@ -572,7 +572,8 @@ export class ProductSyncService {
         const mutationInputs: string[] = [];
         const batchUpdates: Array<{ sku: string; totalStock: number }> = [];
 
-        for (const p of batch) {
+        for (let bIdx = 0; bIdx < batch.length; bIdx++) {
+          const p = batch[bIdx];
           const sData = skuToShopifyData.get(p.sku) ?? skuToShopifyData.get(String(p.sku || '').toUpperCase());
           if (!sData || !sData.inventoryItemId) {
             result.skipped++;
@@ -580,7 +581,7 @@ export class ProductSyncService {
           }
 
           const invId = sData.inventoryItemId;
-          const safeAlias = p.sku.replace(/\W/g, '_');
+          const safeAlias = `idx_${bIdx}`;
 
           mutationInputs.push(`
             pr_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationPr}", quantity: ${p.stock || 0} }] }) {

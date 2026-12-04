@@ -407,15 +407,25 @@ export async function adminEqualizzatoreRoutes(app: FastifyInstance) {
   });
 
   fastify.post('/api/admin/equalizzatore/trigger', {
-    schema: { body: z.object({ action: z.enum(['RUN_BATCH', 'RUN_SINGLE']), sku: z.string().optional() }) },
+    schema: {
+      body: z.object({
+        action: z.enum(['RUN_BATCH', 'RUN_SINGLE', 'RETRY_ERRORS', 'STOP_PIPELINE']),
+        sku: z.string().optional(),
+        customInstructions: z.string().optional(),
+      }),
+    },
   }, async (request, reply) => {
-    const { action, sku } = request.body;
+    const { action, sku, customInstructions } = request.body;
     try {
       if (action === 'RUN_SINGLE') {
         if (!sku) return reply.status(400).send({ success: false, error: 'SKU is required for RUN_SINGLE' });
-        await equalizzatoreQueue.add('process-single', { sku });
+        await equalizzatoreQueue.add('RUN_SINGLE', { elmarkCode: sku, sku, customInstructions });
       } else if (action === 'RUN_BATCH') {
-        await equalizzatoreQueue.add('process-batch', {});
+        await equalizzatoreQueue.add('RUN_BATCH', {});
+      } else if (action === 'RETRY_ERRORS') {
+        await equalizzatoreQueue.add('RETRY_ERRORS', {});
+      } else if (action === 'STOP_PIPELINE') {
+        await equalizzatoreQueue.add('STOP_PIPELINE', {});
       }
       return { success: true, message: `Azione ${action} innescata con successo su Redis.` };
     } catch (error: any) {

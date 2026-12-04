@@ -4,6 +4,7 @@ import { zucchettiClient, zucchettiAuth } from '@archelia/zucchetti';
 import { ZucchettiClientService } from '@archelia/zucchetti';
 import { TelegramNotifier } from '../utils/telegram.js';
 import { OrderMailer } from '../utils/mailer.js';
+import { processCustomerSync } from './customer.js';
 
 export class ZucchettiCustomerNotReadyError extends Error {
   constructor(message: string) {
@@ -123,7 +124,87 @@ export async function processOrderSync(orderPayload: any) {
     return;
   }
 
-  // 1. Salvataggio preliminare dell'ordine in zelShopifyOrder per sbloccare il CustomerWorker
+  // 0.5. Idempotenza (deduplica orders/create + orders/paid sullo stesso ordine già sincronizzato)
+  const existingQueueOrder = await prisma.zelZucchettiOrderQueue.findUnique({
+    where: { shopifyOrderId: shopifyOrderIdStr },
+  });
+  if (existingQueueOrder?.status === 'SYNCED') {
+    logger.info(
+      `✅ OrderWorker: Ordine ${shopifyOrderIdStr} (${orderPayload.name || shortOrderId}) già SYNCED in Zucchetti — skip duplicato.`
+    );
+    return;
+  }
+
+  // 0.8. Parità V1: Cristallizza dati di fatturazione/fiscali dall'ordine e promuove automaticamente il cliente se non ancora SYNCED
+  const orderBillingAddress =
+    orderPayload.billing_address ||
+    orderPayload.shipping_address ||
+    orderPayload.customer?.default_address ||
+    null;
+  const noteAttributes = Array.isArray(orderPayload.note_attributes)
+    ? orderPayload.note_attributes
+    : [];
+  const orderFiscalData: Record<string, string> = {};
+  for (const attr of noteAttributes) {
+    const rawName = String(attr?.name || '').trim().toLowerCase();
+    const rawVal = typeof attr?.value === 'string' ? attr.value.trim() : '';
+    if (!rawVal) continue;
+    if (rawName === 'partita iva' || rawName === 'partita_iva' || rawName === 'p.iva') {
+      orderFiscalData.pIva = rawVal;
+    } else if (rawName === 'codice fiscale' || rawName === 'codice_fiscale' || rawName === 'cf') {
+      orderFiscalData.cFiscale = rawVal;
+    } else if (
+      rawName === 'codice destinatario (sdi)' ||
+      rawName === 'codice_sdi' ||
+      rawName === 'sdi'
+    ) {
+      orderFiscalData.sdi = rawVal;
+    } else if (rawName === 'indirizzo pec' || rawName === 'pec') {
+      orderFiscalData.pec = rawVal;
+    }
+  }
+
+  const existingCustomerRecord = await prisma.zelShopifyCustomer.findUnique({
+    where: { shopifyId: shopifyCustomerId },
+  });
+  const mergedFiscalData = {
+    ...(((existingCustomerRecord?.fiscalData as Record<string, any>) || {})),
+    ...orderFiscalData,
+  };
+  const hasNewOrderFiscal =
+    Object.keys(orderFiscalData).length > 0 &&
+    Object.entries(orderFiscalData).some(
+      ([k, v]) => ((existingCustomerRecord?.fiscalData as Record<string, any>) || {})[k] !== v
+    );
+
+  if (orderPayload.customer) {
+    await prisma.zelShopifyCustomer.upsert({
+      where: { shopifyId: shopifyCustomerId },
+      update: {
+        email: orderPayload.customer.email || existingCustomerRecord?.email || null,
+        firstName: orderPayload.customer.first_name || existingCustomerRecord?.firstName || null,
+        lastName: orderPayload.customer.last_name || existingCustomerRecord?.lastName || null,
+        phone: orderPayload.customer.phone || orderBillingAddress?.phone || existingCustomerRecord?.phone || null,
+        ...(orderBillingAddress ? { billingAddress: orderBillingAddress } : {}),
+        ...(Array.isArray(orderPayload.customer.addresses) && orderPayload.customer.addresses.length > 0
+          ? { addresses: orderPayload.customer.addresses }
+          : {}),
+        ...(Object.keys(mergedFiscalData).length > 0 ? { fiscalData: mergedFiscalData } : {}),
+      },
+      create: {
+        shopifyId: shopifyCustomerId,
+        email: orderPayload.customer.email || orderPayload.email || null,
+        firstName: orderPayload.customer.first_name || orderBillingAddress?.first_name || null,
+        lastName: orderPayload.customer.last_name || orderBillingAddress?.last_name || null,
+        phone: orderPayload.customer.phone || orderBillingAddress?.phone || null,
+        billingAddress: orderBillingAddress || {},
+        addresses: Array.isArray(orderPayload.customer.addresses) ? orderPayload.customer.addresses : [],
+        fiscalData: mergedFiscalData,
+      },
+    });
+  }
+
+  // 1. Salvataggio preliminare dell'ordine in zelShopifyOrder
   const totalPrice = parseFloat(orderPayload.total_price || orderPayload.current_total_price || '0');
   await prisma.zelShopifyOrder.upsert({
     where: { shopifyOrderId: shopifyOrderIdStr },
@@ -157,10 +238,36 @@ export async function processOrderSync(orderPayload: any) {
     }
   });
 
-  // 1b. Interlock di Sicurezza
-  const customerQueue = await prisma.zelZucchettiCustomerQueue.findUnique({
+  // 1b. Auto-promozione Cliente in Zucchetti (parità V1 triggerZucchettiMapper) + Interlock di Sicurezza
+  let customerQueue = await prisma.zelZucchettiCustomerQueue.findUnique({
     where: { shopifyId: shopifyCustomerId }
   });
+
+  if (!customerQueue || customerQueue.status !== 'SYNCED' || hasNewOrderFiscal) {
+    logger.info(
+      `🔄 OrderWorker: Promozione/allineamento anagrafica cliente ${shopifyCustomerId} su Zucchetti prima dell'invio ordine ${shopifyOrderIdStr}...`
+    );
+    const enrichedCustomerPayload = {
+      ...(orderPayload.customer || {}),
+      id: shopifyCustomerId,
+      default_address:
+        orderBillingAddress ||
+        orderPayload.customer?.default_address ||
+        existingCustomerRecord?.billingAddress ||
+        {},
+      metafields: [
+        ...(Array.isArray(orderPayload.customer?.metafields) ? orderPayload.customer.metafields : []),
+        ...(mergedFiscalData.pIva ? [{ key: 'partita_iva', value: mergedFiscalData.pIva }] : []),
+        ...(mergedFiscalData.cFiscale ? [{ key: 'codice_fiscale', value: mergedFiscalData.cFiscale }] : []),
+        ...(mergedFiscalData.sdi ? [{ key: 'codice_sdi', value: mergedFiscalData.sdi }] : []),
+        ...(mergedFiscalData.pec ? [{ key: 'pec', value: mergedFiscalData.pec }] : []),
+      ],
+    };
+    await processCustomerSync(enrichedCustomerPayload);
+    customerQueue = await prisma.zelZucchettiCustomerQueue.findUnique({
+      where: { shopifyId: shopifyCustomerId },
+    });
+  }
 
   if (!customerQueue || customerQueue.status !== 'SYNCED') {
     logger.warn(`🛑 Interlock [Ordine: ${shopifyOrderIdStr}]: Cliente non ancora pronto in Zucchetti (Status: ${customerQueue?.status}). Attesa Semaforo Verde...`);

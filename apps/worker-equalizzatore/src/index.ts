@@ -1,7 +1,7 @@
 import { Worker, Job } from 'bullmq';
 import { logger, createRedisConnection } from '@archelia/core';
+import { prisma } from '@archelia/database';
 import { PipelineEngine } from './services/PipelineEngine.js';
-import { runBulkSync } from '@archelia/typesense';
 
 logger.info('🚀 Avvio worker-equalizzatore in corso...');
 
@@ -13,6 +13,7 @@ const equalizzatoreWorker = new Worker(
     try {
       switch (job.name) {
         case 'RUN_BATCH':
+        case 'process-batch':
           logger.info('Esecuzione Batch Equalizzatore...');
           await PipelineEngine.startBatch();
           break;
@@ -21,10 +22,51 @@ const equalizzatoreWorker = new Worker(
           await PipelineEngine.retryAllErrorsBatch();
           break;
         case 'RUN_SINGLE':
-          const { elmarkCode, rawData, imageUrl, customInstructions } = job.data;
-          logger.info(`Esecuzione singola per prodotto ${elmarkCode}`);
-          await PipelineEngine.processProduct(elmarkCode, rawData, imageUrl, customInstructions);
+        case 'process-single': {
+          const requestedCode = String(job.data?.elmarkCode || job.data?.sku || '').trim();
+          if (!requestedCode) {
+            throw new Error('elmarkCode/sku mancante nel payload RUN_SINGLE');
+          }
+          let resolvedElmarkCode = requestedCode;
+          let resolvedRawData = job.data?.rawData;
+          let resolvedImageUrl = job.data?.imageUrl;
+
+          if (!resolvedRawData) {
+            let rawRow = await prisma.elmarkRawProduct.findUnique({
+              where: { elmarkId: requestedCode },
+            });
+            if (!rawRow) {
+              const proc = await prisma.elmarkProcessedProduct.findFirst({
+                where: { OR: [{ sku: requestedCode }, { elmarkCode: requestedCode }] },
+                select: { elmarkCode: true },
+              });
+              if (proc?.elmarkCode) {
+                resolvedElmarkCode = proc.elmarkCode;
+                rawRow = await prisma.elmarkRawProduct.findUnique({
+                  where: { elmarkId: proc.elmarkCode },
+                });
+              }
+            }
+            if (!rawRow) {
+              throw new Error(`Nessun elmarkRawProduct trovato per codice ${requestedCode}`);
+            }
+            resolvedRawData = rawRow.rawData;
+            if (!resolvedImageUrl && rawRow.rawData) {
+              const parsed =
+                typeof rawRow.rawData === 'string' ? JSON.parse(rawRow.rawData) : rawRow.rawData;
+              resolvedImageUrl = (parsed as any)?.picture_url || undefined;
+            }
+          }
+
+          logger.info(`Esecuzione singola per prodotto ${resolvedElmarkCode}`);
+          await PipelineEngine.processProduct(
+            resolvedElmarkCode,
+            resolvedRawData,
+            resolvedImageUrl,
+            job.data?.customInstructions
+          );
           break;
+        }
         case 'STOP_PIPELINE':
           logger.info('Richiesto stop manuale della pipeline');
           PipelineEngine.stopBatch();

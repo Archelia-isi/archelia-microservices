@@ -29,7 +29,8 @@ export async function dispatchTrackingJob(job: Job) {
     job.name === 'metaobject-update' ||
     job.name === 'cart-update' ||
     job.name === 'checkout-update' ||
-    job.name === 'checkout-create'
+    job.name === 'checkout-create' ||
+    job.name === 'order-completed'
   ) {
     return await StorefrontSpyJob.process(job);
   }

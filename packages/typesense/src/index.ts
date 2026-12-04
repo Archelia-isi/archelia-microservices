@@ -1,4 +1,4 @@
-import { createRedisConnection, sanitizeValidGtin } from "@archelia/core";
+import { redis, sanitizeValidGtin } from "@archelia/core";
 import { typesenseClient, PRODUCTS_COLLECTION_NAME, GUIDES_COLLECTION_NAME } from './client.js';
 import { shopifyPromoService, TypesensePromoData } from '@archelia/shopify';
 import { prisma } from '@archelia/database';
@@ -510,7 +510,6 @@ Bulk sync complete!`);
 
 export async function runFastStockPriceSync() {
   console.log('Starting fast stock/price sync to Typesense...');
-  const redis = createRedisConnection();
   
   // Recupera l'ultimo sync (se non esiste, prendi gli ultimi 15 minuti)
   const lastSyncStr = await redis.get('typesense:last_fast_stock_sync');

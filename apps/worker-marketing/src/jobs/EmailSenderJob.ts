@@ -20,9 +20,18 @@ export class EmailSenderJob {
         }
       });
 
-      if (!marketingJob || marketingJob.status === "CANCELled") {
+      if (!marketingJob || String(marketingJob.status).toUpperCase() === "CANCELLED") {
         log.warn(`[EmailSenderJob] Job ${jobId} non trovato o cancellato.`, { module: 'worker-marketing' });
         return { success: false, reason: 'CANCELLED_OR_NOT_FOUND' };
+      }
+
+      if (marketingJob.event?.resolved) {
+        log.info(`[EmailSenderJob] Job ${jobId} annullato: evento già risolto (es. acquisto completato).`, { module: 'worker-marketing' });
+        await prisma.marketingJob.update({
+          where: { id: jobId },
+          data: { status: "CANCELLED", updatedAt: new Date() }
+        });
+        return { success: false, reason: 'EVENT_ALREADY_RESOLVED' };
       }
 
       if (marketingJob.jobType === "META_CAPI_SYNC") {

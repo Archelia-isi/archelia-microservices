@@ -3,7 +3,6 @@ import cors from '@fastify/cors';
 import { log, env } from '@archelia/core';
 import { searchProducts, searchGuides } from '@archelia/typesense';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import textToSpeech from '@google-cloud/text-to-speech';
 
 const app = fastify({ logger: false });
 
@@ -14,15 +13,22 @@ app.register(cors, {
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
 
-// Inizializza TTS
+// Inizializza TTS su richiesta al primo utilizzo di /api/tts (zero blocco su boot /health)
 let ttsClient: any = null;
-if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64) {
+async function getTtsClient(): Promise<any> {
+  if (ttsClient) return ttsClient;
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64) return null;
   try {
+    const ttsPkg = '@google-cloud/text-to-speech';
+    const textToSpeechMod: any = await import(ttsPkg);
+    const textToSpeech = textToSpeechMod.default ?? textToSpeechMod;
     const jsonStr = Buffer.from(process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64, 'base64').toString('utf8');
     const credentials = JSON.parse(jsonStr);
     ttsClient = new textToSpeech.TextToSpeechClient({ credentials, projectId: credentials.project_id });
+    return ttsClient;
   } catch (err) {
     log.error(`Errore caricamento credenziali Google Cloud TTS`, { module: 'ai-chatbot' });
+    return null;
   }
 }
 
@@ -226,7 +232,8 @@ app.post('/api/chat/stream', async (request, reply) => {
 
 // Endpoint TTS Cloud
 app.post('/api/tts', async (request, reply) => {
-  if (!ttsClient) {
+  const client = await getTtsClient();
+  if (!client) {
     return reply.status(500).send({ error: 'Motore Vocale non configurato' });
   }
 
@@ -236,7 +243,7 @@ app.post('/api/tts', async (request, reply) => {
   }
 
   try {
-    const [response] = await ttsClient.synthesizeSpeech({
+    const [response] = await client.synthesizeSpeech({
       input: { text },
       voice: { languageCode: 'it-IT', name: 'it-IT-Journey-F' }, // Voce femminile ultra-realistica
       audioConfig: { audioEncoding: 'MP3', speakingRate: 1.0 },
@@ -254,7 +261,7 @@ app.post('/api/tts', async (request, reply) => {
     // Fallback in caso Journey-F non sia abilitata nel progetto GCP, provo Neural2
     if (err.message?.includes('voice not found') || err.message?.includes('Journey')) {
       try {
-        const [fallbackResp] = await ttsClient.synthesizeSpeech({
+        const [fallbackResp] = await client.synthesizeSpeech({
           input: { text },
           voice: { languageCode: 'it-IT', name: 'it-IT-Neural2-A' }, 
           audioConfig: { audioEncoding: 'MP3' },
