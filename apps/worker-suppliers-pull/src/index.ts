@@ -9,7 +9,7 @@ const QUEUE_NAME = 'suppliers-pull-queue';
 async function bootstrap() {
   logger.info(`[Worker Suppliers Pull] Avvio in corso... Coda in ascolto: ${QUEUE_NAME}`, { module: 'worker' });
 
-  const pullQueue = new Queue(QUEUE_NAME, { connection: connection as any });
+  const pullQueue = new Queue(QUEUE_NAME, { connection: connection as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
   // Schedulazione Cron Job: ogni notte alle 02:00 per Elmark
   await pullQueue.add('pull-elmark-nightly', { supplier: 'ELMARK', action: 'FULL_SYNC' }, {

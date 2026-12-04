@@ -142,6 +142,7 @@ const pullWorker = new Worker('zucchetti-commands', async job => {
   return null;
 }, {
   connection: redis as any,
+  removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 },
   concurrency: 1 // Solo un import massivo per volta
 });
 

@@ -93,7 +93,7 @@ const worker = new Worker(
         return null;
     }
   },
-  { connection: connection as any, concurrency: 1 }
+  { connection: connection as any, concurrency: 1, removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 } }
 );
 
 worker.on('completed', (job) => {

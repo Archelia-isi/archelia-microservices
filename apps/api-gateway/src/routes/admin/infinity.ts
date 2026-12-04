@@ -5,7 +5,7 @@ import { redis } from '@archelia/core';
 import { requireAdmin } from '../auth.js';
 
 // Pass redis as connection to bullmq
-const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any });
+const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
 function toCronExpression(value: number, unit: string, startTime?: string | null): string {
   let minute = '0';

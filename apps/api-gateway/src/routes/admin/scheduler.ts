@@ -6,11 +6,11 @@ import { log, redis, zucchettiListiniQueue } from '@archelia/core';
 import { prisma } from '@archelia/database';
 import { Queue } from 'bullmq';
 
-const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any });
-const shopifyQueue = new Queue('shopify-commands', { connection: redis as any });
-const marketingQueue = new Queue('marketing-queue', { connection: redis as any });
-const promoQueue = new Queue('shopify-promo', { connection: redis as any });
-const typesenseQueue = new Queue('typesense-commands', { connection: redis as any });
+const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
+const shopifyQueue = new Queue('shopify-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
+const marketingQueue = new Queue('marketing-queue', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
+const promoQueue = new Queue('shopify-promo', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
+const typesenseQueue = new Queue('typesense-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
 const ROME_TIMEZONE = 'Europe/Rome';
 

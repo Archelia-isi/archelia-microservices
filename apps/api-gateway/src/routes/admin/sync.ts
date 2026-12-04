@@ -5,9 +5,9 @@ import { authenticate, requireAdmin } from '../auth.js';
 import { log, redis, shopifyPromoQueue } from '@archelia/core';
 import { Queue } from 'bullmq';
 
-const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any });
+const zucchettiQueue = new Queue('zucchetti-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
-const shopifyQueue = new Queue('shopify-commands', { connection: redis as any });
+const shopifyQueue = new Queue('shopify-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
 export async function adminSyncRoutes(app: FastifyInstance) {
   const fastify = app.withTypeProvider<ZodTypeProvider>();

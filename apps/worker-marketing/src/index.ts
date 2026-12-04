@@ -51,7 +51,7 @@ async function startWorkers() {
     async (job) => {
       return await dispatchTrackingJob(job);
     },
-    { connection: connection as any }
+    { connection: connection as any, removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 } }
   );
 
   trackingWorker.on('completed', (job) => {
@@ -81,7 +81,7 @@ async function startWorkers() {
     }
 
     log.warn(`Job name non gestito dal worker marketing (marketing): ${job.name}`);
-  }, { connection: connection as any });
+  }, { connection: connection as any, removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 } });
 
   marketingWorker.on('completed', (job) => {
     log.info(`✅ Job Marketing ${job.name} completato con successo`, { module: 'worker-marketing' });

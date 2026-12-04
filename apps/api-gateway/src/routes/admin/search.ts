@@ -44,7 +44,7 @@ export async function adminSearchRoutes(app: FastifyInstance) {
     log.info('🔄 [Admin] Richiesto trigger Typesense Sync', { module: 'api-gateway:search' });
     const { Queue } = await import('bullmq');
     const { redis } = await import('@archelia/core');
-    const typesenseQueue = new Queue('typesense-commands', { connection: redis as any });
+    const typesenseQueue = new Queue('typesense-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
     await typesenseQueue.add('SYNC_TYPESENSE', { source: 'admin-ui' });
     return reply.status(200).send({ success: true, message: 'Sync Typesense accodato.' });
   });
@@ -59,7 +59,7 @@ export async function adminSearchRoutes(app: FastifyInstance) {
     log.info('🔄 [Admin] Richiesto trigger Typesense Fast Sync Promo', { module: 'api-gateway:search' });
     const { Queue } = await import('bullmq');
     const { redis } = await import('@archelia/core');
-    const typesenseQueue = new Queue('typesense-commands', { connection: redis as any });
+    const typesenseQueue = new Queue('typesense-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
     await typesenseQueue.add('SYNC_TYPESENSE_PROMO', { source: 'admin-ui' });
     return reply.status(200).send({ success: true, message: 'Fast Sync Promozioni accodato.' });
   });
@@ -74,7 +74,7 @@ export async function adminSearchRoutes(app: FastifyInstance) {
     log.info('🔄 [Admin] Richiesto trigger Typesense Fast Sync Stock', { module: 'api-gateway:search' });
     const { Queue } = await import('bullmq');
     const { redis } = await import('@archelia/core');
-    const typesenseQueue = new Queue('typesense-commands', { connection: redis as any });
+    const typesenseQueue = new Queue('typesense-commands', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
     await typesenseQueue.add('SYNC_TYPESENSE_FAST_STOCK', { source: 'admin-ui' });
     return reply.status(200).send({ success: true, message: 'Fast Sync Stock/Prezzi accodato.' });
   });

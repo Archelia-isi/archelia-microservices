@@ -11,6 +11,7 @@ import { requireAdmin } from '../auth.js';
 // Set up BullMQ queue for manual triggers
 const equalizzatoreQueue = new Queue('equalizzatore-commands', {
   connection: createRedisConnection() as any,
+  defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 },
 });
 
 const clients = new Set<PassThrough>();

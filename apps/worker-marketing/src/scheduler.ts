@@ -5,7 +5,8 @@ import { createRedisConnection } from '@archelia/core';
 
 export class MarketingScheduler {
   private static marketingQueue = new Queue('marketing-queue', { 
-    connection: createRedisConnection() as any 
+    connection: createRedisConnection() as any,
+    defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 },
   });
 
   static async processPendingJobs() {

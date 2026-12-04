@@ -43,6 +43,7 @@ const worker = new Worker(
   },
   {
     connection: createRedisConnection() as any,
+    removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 },
     concurrency: 1, // È bene non parallelizzare il bulk sync per evitare di sovraccaricare il DB o Typesense
   }
 );
@@ -128,6 +129,7 @@ const shopifyProductsWorker = new Worker(
   },
   {
     connection: createRedisConnection() as any,
+    removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 },
     concurrency: 5,
   }
 );

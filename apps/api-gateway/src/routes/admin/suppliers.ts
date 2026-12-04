@@ -5,7 +5,7 @@ import { requireAdmin } from '../auth.js';
 import { log, redis } from '@archelia/core';
 import { Queue } from 'bullmq';
 
-const suppliersQueue = new Queue('suppliers-pull-queue', { connection: redis as any });
+const suppliersQueue = new Queue('suppliers-pull-queue', { connection: redis as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
 export async function adminSuppliersRoutes(app: FastifyInstance) {
   const fastify = app.withTypeProvider<ZodTypeProvider>();

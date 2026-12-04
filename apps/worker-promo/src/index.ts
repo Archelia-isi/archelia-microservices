@@ -698,8 +698,8 @@ if (process.env.WORKER_PROMO_SKIP_BOOT !== 'true') {
   const REDIS_URL = env.REDIS_URL || 'redis://localhost:6379';
   const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
 
-  activeMarketingQueue = new Queue('marketing-queue', { connection: connection as any });
-  const shopifyPromoQueue = new Queue('shopify-promo', { connection: connection as any });
+  activeMarketingQueue = new Queue('marketing-queue', { connection: connection as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
+  const shopifyPromoQueue = new Queue('shopify-promo', { connection: connection as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
   log.info('🎁 Worker Promo in avvio...', { module: 'worker-promo' });
 
@@ -718,6 +718,7 @@ if (process.env.WORKER_PROMO_SKIP_BOOT !== 'true') {
     {
       connection: connection as any,
       concurrency: 1,
+      removeOnComplete: { count: 200 }, removeOnFail: { count: 1000 },
     }
   );
 
