@@ -571,6 +571,8 @@ export class ProductSyncService {
         const batch = diffProducts.slice(i, i + maxBatchSize);
         const mutationInputs: string[] = [];
         const batchUpdates: Array<{ sku: string; totalStock: number }> = [];
+        // alias GraphQL (idx_N) -> SKU, per attribuire gli userErrors al singolo articolo
+        const aliasToSku = new Map<string, string>();
 
         for (let bIdx = 0; bIdx < batch.length; bIdx++) {
           const p = batch[bIdx];
@@ -582,6 +584,7 @@ export class ProductSyncService {
 
           const invId = sData.inventoryItemId;
           const safeAlias = `idx_${bIdx}`;
+          aliasToSku.set(safeAlias, p.sku);
 
           mutationInputs.push(`
             pr_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationPr}", quantity: ${p.stock || 0} }] }) {
@@ -598,18 +601,68 @@ export class ProductSyncService {
           const query = `mutation { ${mutationInputs.join('\n')} }`;
           try {
             const gqlRes = await this.deps.graphql<any>(query, undefined, this.storeType);
-            let batchHasErrors = false;
+            // Errori attribuiti per SKU: un singolo articolo con errore NON deve bloccare la registrazione
+            // degli altri (altrimenti l'intero batch viene rinviato a Shopify ogni 30s all'infinito).
+            const failedSkus = new Set<string>();
+            const unstockedSkus = new Set<string>(); // non stoccati in una location, quantità 0 -> nulla da scrivere
+            const toActivate: Array<{ sku: string; inventoryItemId: string; locationId: string }> = [];
             for (const key of Object.keys(gqlRes || {})) {
-              if (gqlRes[key]?.userErrors?.length > 0) {
-                batchHasErrors = true;
-                log.error(`Errore GraphQL stock per ${key}: ${gqlRes[key].userErrors[0].message}`, {
+              const userErrors = gqlRes[key]?.userErrors;
+              if (Array.isArray(userErrors) && userErrors.length > 0) {
+                const sku = aliasToSku.get(key.replace(/^(pr|ek)_/, ''));
+                const msg = String(userErrors[0].message || '');
+                const isEk = key.startsWith('ek_');
+                if (sku && /not stocked at the location/i.test(msg)) {
+                  // Articolo non attivo nella location Shopify: ritentare la stessa mutation non lo risolve mai.
+                  const prod: any = batch.find((b2: any) => b2.sku === sku);
+                  const qty = Number((isEk ? prod?.stockEk : prod?.stock) || 0);
+                  const sData = skuToShopifyData.get(sku) ?? skuToShopifyData.get(sku.toUpperCase());
+                  if (qty === 0) {
+                    unstockedSkus.add(sku);
+                  } else if (sData?.inventoryItemId) {
+                    failedSkus.add(sku); // non registrato: verrà ripreso dal ciclo successivo dopo l'attivazione
+                    toActivate.push({
+                      sku,
+                      inventoryItemId: sData.inventoryItemId,
+                      locationId: isEk ? this.locationEk : this.locationPr,
+                    });
+                  } else {
+                    failedSkus.add(sku);
+                  }
+                } else if (sku) {
+                  failedSkus.add(sku);
+                } else {
+                  // alias sconosciuto: comportamento prudente (considera fallito l'intero batch)
+                  for (const u of batchUpdates) failedSkus.add(u.sku);
+                }
+                log.error(`Errore GraphQL stock per ${key}${sku ? ` (SKU ${sku})` : ''}: ${msg}`, {
                   module: 'worker-shopify-push',
                 });
               }
             }
 
-            if (!batchHasErrors) {
-              const upserts = batchUpdates.map(u => {
+            // Attivazione dell'inventory item nella location mancante (senza quantità: la imposta il ciclo successivo)
+            for (const act of toActivate) {
+              try {
+                const actRes = await this.deps.graphql<any>(
+                  `mutation { inventoryActivate(inventoryItemId: "${act.inventoryItemId}", locationId: "${act.locationId}") { userErrors { field message } } }`,
+                  undefined,
+                  this.storeType
+                );
+                const actErrs = actRes?.inventoryActivate?.userErrors || [];
+                if (actErrs.length > 0) {
+                  log.error(`Attivazione location fallita per SKU ${act.sku}: ${actErrs[0].message}`, { module: 'worker-shopify-push' });
+                } else {
+                  log.info(`📍 SKU ${act.sku} attivato nella location ${act.locationId}; stock impostato al prossimo ciclo.`, { module: 'worker-shopify-push' });
+                }
+              } catch (actErr: any) {
+                log.error(`Attivazione location errore per SKU ${act.sku}: ${actErr.message}`, { module: 'worker-shopify-push' });
+              }
+            }
+
+            const okUpdates = batchUpdates.filter(u => !failedSkus.has(u.sku));
+            if (okUpdates.length > 0) {
+              const upserts = okUpdates.map(u => {
                 const sData = skuToShopifyData.get(u.sku) ?? skuToShopifyData.get(u.sku.toUpperCase());
                 const pid = toProductGid(sData?.id || mappingDict.get(u.sku)?.shopifyProductId || '');
                 return this.deps.prisma.productMapping.upsert({
@@ -627,10 +680,11 @@ export class ProductSyncService {
               } else {
                 await Promise.all(upserts);
               }
-              result.updated += batchUpdates.length;
-            } else {
-              result.errors += batchUpdates.length;
+              // Gli SKU "non stoccati" con quantità 0 nella location sono considerati allineati (nulla da scrivere).
+              result.updated += okUpdates.length - unstockedSkus.size;
+              result.skipped += unstockedSkus.size;
             }
+            result.errors += failedSkus.size;
           } catch (e: any) {
             log.error(`Errore batch GraphQL stock: ${e.message}`, { module: 'worker-shopify-push' });
             result.errors += batchUpdates.length;
