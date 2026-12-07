@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { log, env } from '@archelia/core';
+import { log, env, sanitizeProductTitle } from '@archelia/core';
 import { prisma } from '@archelia/database';
 import {
   shopifyGraphQL,
@@ -1558,8 +1558,19 @@ export class ProductSyncService {
       return { sku, action: 'skipped' };
     }
 
-    const targetStatus: 'ACTIVE' | 'DRAFT' = isValidForShopify ? 'ACTIVE' : 'DRAFT';
-    const title = String(product.title || product.originalName || sku).trim() || sku;
+    const existingStatusUpper = String(existingProductData?.status || product.shopifyStatus || '').toUpperCase();
+    let targetStatus: 'ACTIVE' | 'DRAFT';
+    if (isBlacklisted) {
+      targetStatus = 'DRAFT';
+    } else if (hasPhoto) {
+      // SEO: un articolo già esistente su Shopify con foto resta ACTIVE (Esaurito) anche a stock 0
+      targetStatus = 'ACTIVE';
+    } else {
+      // Se era già ACTIVE senza foto (es. backlog storico pre-Fase 2), evita 404 improvvisi
+      targetStatus = existingStatusUpper === 'ACTIVE' ? 'ACTIVE' : 'DRAFT';
+    }
+    const title = sanitizeProductTitle(product.title || product.originalName || sku, 150) || sku;
+    const seoTitle = sanitizeProductTitle(product.title || product.originalName || title, 150) || title;
 
     // 4. Descrizione HTML completa da ElmarkProcessedProduct.commercialDescHtml (se presente) + bilanciatore LIFO
     const elmarkFullHtml = this.resolveElmarkCommercialHtml(sku, ctx.elmarkHtmlMap);
@@ -1639,7 +1650,7 @@ export class ProductSyncService {
       tags,
       metafields,
       seo: {
-        title: product.title || product.originalName || title,
+        title: seoTitle,
         description: product.metaDescription || '',
       },
       status: targetStatus,
@@ -1726,8 +1737,8 @@ export class ProductSyncService {
       },
     });
 
-    // 11. Pubblicazione su Online Store (escluso POS) SOLO se valido (con foto, stock > 0 e non in blacklist)
-    if (isValidForShopify) {
+    // 11. Pubblicazione su Online Store (escluso POS) quando lo status target è ACTIVE
+    if (targetStatus === 'ACTIVE') {
       await this.publishProduct(productGid, sku);
     }
 
@@ -1758,7 +1769,7 @@ export class ProductSyncService {
       vendor: brandName || 'Archelia',
       productType: groupName || '',
       tags,
-      seoTitle: product.title || product.originalName || title,
+      seoTitle,
       seoDesc: product.metaDescription || '',
       techData,
       price: effectivePrice.price,
@@ -1773,7 +1784,7 @@ export class ProductSyncService {
       unit: product.unit,
       priceList: product.priceList,
       zucchettiCode: product.zucchettiCode,
-      isValidForShopify,
+      targetStatus,
     });
     const currentHash = crypto.createHash('md5').update(hashPayload).digest('hex');
 
