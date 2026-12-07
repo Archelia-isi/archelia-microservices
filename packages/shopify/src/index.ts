@@ -22,6 +22,7 @@ export {
   type VariantPromoPriceDeps,
 } from './promo/VariantPromoPriceService.js';
 export * from './catalog/htmlSanitizer.js';
+export * from './catalog/collectionSeo.js';
 export {
   sanitizeValidGtin,
   extractValidGtinFromText,

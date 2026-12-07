@@ -536,6 +536,7 @@ export class ZucchettiPullService {
           select: {
             sku: true,
             barcode: true,
+            imageUrl: true,
             price: true,
             priceList: true,
             priceB2b: true,
@@ -636,6 +637,11 @@ export class ZucchettiPullService {
             const parsedWidth = toSafeFloat(article.ardimlar, 0);
             const parsedHeight = toSafeFloat(article.ardimalt, 0);
 
+            const existingImg = (existingMap.get(cleanSku) as { imageUrl?: string | null } | undefined)?.imageUrl || null;
+            const hasOnlyBrokenSecondaryCloudinary =
+              images.length > 0 && images.every((u) => /%20%28\d+%29\.webp$/i.test(u) || /\s\(\d+\)\.webp$/i.test(u));
+            const shouldPreserveExistingImage = Boolean(existingImg && (images.length === 0 || hasOnlyBrokenSecondaryCloudinary));
+
             return prisma.product.upsert({
               where: { sku: cleanSku },
               update: {
@@ -665,8 +671,12 @@ export class ZucchettiPullService {
                 rawStockEk: agg.rawStockEk,
                 reservedStockEk: agg.reservedStockEk,
                 committedStockEk: agg.committedStockEk,
-                imageUrl: images.length > 0 ? images[0] : null,
-                imageUrls: images.length > 0 ? images : Prisma.DbNull,
+                ...(shouldPreserveExistingImage
+                  ? {}
+                  : {
+                      imageUrl: images.length > 0 ? images[0] : null,
+                      imageUrls: images.length > 0 ? images : Prisma.DbNull,
+                    }),
                 grossWeight: parsedGrossWeight,
                 ...(parsedNetWeight > 0 ? { netWeight: parsedNetWeight } : {}),
                 ...(parsedVolume > 0 ? { volume: parsedVolume } : {}),
@@ -708,8 +718,12 @@ export class ZucchettiPullService {
                 rawStockEk: agg.rawStockEk,
                 reservedStockEk: agg.reservedStockEk,
                 committedStockEk: agg.committedStockEk,
-                imageUrl: images.length > 0 ? images[0] : null,
-                imageUrls: images.length > 0 ? images : Prisma.DbNull,
+                ...(shouldPreserveExistingImage
+                  ? {}
+                  : {
+                      imageUrl: images.length > 0 ? images[0] : null,
+                      imageUrls: images.length > 0 ? images : Prisma.DbNull,
+                    }),
                 netWeight: parsedNetWeight,
                 grossWeight: parsedGrossWeight,
                 volume: parsedVolume,
