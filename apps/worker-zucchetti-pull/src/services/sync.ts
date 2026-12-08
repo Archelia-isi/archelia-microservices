@@ -524,7 +524,7 @@ export class ZucchettiPullService {
         `📊 FILTRO E-COMMERCE/B2B + PR/EK: ${articles.length} articoli unici da importare (${diagnostics.expiredPriceRowsIgnored} righe prezzo scadute/scaglioni ignorate)`
       );
 
-      const BATCH_SIZE = 50;
+      const BATCH_SIZE = 20;
       let progressCounter = 0;
 
       for (let i = 0; i < articles.length; i += BATCH_SIZE) {
