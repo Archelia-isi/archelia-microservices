@@ -20,7 +20,7 @@ export async function purgeDisabledB2bOnlyProductsFromTypesense() {
       .collections(PRODUCTS_COLLECTION_NAME)
       .documents()
       .delete({
-        filter_by: `publishedOnWeb:=false && sku:=[${B2B_DISABLED_SKUS_TYPESENSE_LIST}]`,
+        filter_by: `sku:=[${B2B_DISABLED_SKUS_TYPESENSE_LIST}]`,
       });
   } catch (error) {
     console.error('Failed to purge disabled B2B-only products from Typesense:', error);
@@ -206,7 +206,7 @@ export async function syncProductToTypesense(product: any, promoData?: Typesense
     const publishedOnWeb = Boolean(product.publishedOnWeb && product.shopifyId && product.shopifyStatus === 'ACTIVE');
     const publishedOnB2b = b2bDisabled ? false : Boolean(product.publishedOnB2b);
 
-    if (b2bDisabled && !publishedOnWeb) {
+    if (b2bDisabled) {
       await deleteProductFromTypesense(String(product.id));
       return;
     }
@@ -385,9 +385,10 @@ export async function runBulkSync() {
   console.log('Fetching active promos...');
   const promoMap = await shopifyPromoService.getActivePromosMap(true);
 
-  // 2. Fetch all products
+  // 2. Fetch all products (escludendo permanentemente gli SKU disabilitati B2B)
   console.log('Fetching all products from DB...');
-  const products = await prisma.product.findMany();
+  const rawProducts = await prisma.product.findMany();
+  const products = rawProducts.filter(p => !isB2bDisabledSku(p.sku) && !isB2bDisabledSku(p.id));
   const mappings = await prisma.productMapping.findMany({ select: { zucchettiSku: true, shopifyProductId: true } });
   
   const skuToShopifyId = new Map<string, string>();
