@@ -6,7 +6,11 @@ import {
   getItalyEndOfDayISOString,
   getItalyISOStringForHour,
   getItalyTargetDateString,
+  getItalyWeeklyWindow,
+  hasNonEmptyImageUrls,
+  isProductInB2bBlacklist,
   normalizeAutoPromoProductGid,
+  resolveWeeklySelectionDiscount,
   rollbackOrphanPromoMetaobject,
 } from '../promo/AutoPromoBrain.js';
 import { runGeminiSupervisor } from '../promo/GeminiSupervisor.js';
@@ -133,5 +137,45 @@ describe('AutoPromoBrain & GeminiSupervisor Parity', () => {
       metaobjectDelete: { deletedId: null, userErrors: [{ field: ['id'], message: 'Access denied' }] },
     }));
     assert.equal(userErr, false);
+  });
+
+  it('calcola la finestra settimanale Europe/Rome (Lun 00:00 -> Dom 23:59) e filtra candidati Selezione Settimanale', () => {
+    // Giovedì 10 Dicembre 2026 -> Lun 2026-12-07 / Dom 2026-12-13 (CET +01:00)
+    const thuNow = new Date('2026-12-10T10:30:00.000Z');
+    const winThu = getItalyWeeklyWindow(thuNow);
+    assert.equal(winThu.mondayDateStr, '2026-12-07');
+    assert.equal(winThu.sundayDateStr, '2026-12-13');
+    assert.equal(winThu.startsAtIso, '2026-12-07T00:00:00+01:00');
+    assert.equal(winThu.endsAtIso, '2026-12-13T23:59:59+01:00');
+
+    // Domenica 13 Dicembre 2026 -> stessa settimana 2026-12-07 / 2026-12-13
+    const sunNow = new Date('2026-12-13T21:00:00.000Z');
+    const winSun = getItalyWeeklyWindow(sunNow);
+    assert.equal(winSun.mondayDateStr, '2026-12-07');
+    assert.equal(winSun.sundayDateStr, '2026-12-13');
+
+    // imageUrls non vuoto
+    assert.equal(hasNonEmptyImageUrls(['https://cdn.example.com/a.jpg']), true);
+    assert.equal(hasNonEmptyImageUrls('["https://cdn.example.com/a.jpg"]'), true);
+    assert.equal(hasNonEmptyImageUrls([]), false);
+    assert.equal(hasNonEmptyImageUrls('[]'), false);
+    assert.equal(hasNonEmptyImageUrls(null), false);
+
+    // Sconto settimanale forzato a -12% o -15%
+    assert.equal(resolveWeeklySelectionDiscount(7), 12);
+    assert.equal(resolveWeeklySelectionDiscount(30), 12);
+    assert.equal(resolveWeeklySelectionDiscount(15), 15);
+
+    // Blacklist B2B
+    const rule = {
+      products: ['BLK.001'],
+      brands: ['BETA'],
+      productGroups: ['G1'],
+      families: ['F1'],
+      categories: ['C1'],
+    };
+    assert.equal(isProductInB2bBlacklist({ sku: 'blk.001' }, rule), true);
+    assert.equal(isProductInB2bBlacklist({ sku: 'OK.1', brand: 'beta' }, rule), true);
+    assert.equal(isProductInB2bBlacklist({ sku: 'OK.2', brand: 'MAKITA', category: 'ELETTRO' }, rule), false);
   });
 });

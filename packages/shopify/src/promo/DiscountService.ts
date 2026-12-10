@@ -110,6 +110,7 @@ export interface CreateCodeBasicDiscountParams {
   endsAt?: string | null;
   usageLimit?: number | null;
   appliesOncePerCustomer?: boolean;
+  minimumSubtotal?: number | string | null;
   combinesWith?: DiscountCombinesWithInput;
   nonCombinable?: boolean;
 }
@@ -131,6 +132,7 @@ export interface UpdateCodeBasicDiscountParams {
   endsAt?: string | null;
   usageLimit?: number | null;
   appliesOncePerCustomer?: boolean;
+  minimumSubtotal?: number | string | null;
   combinesWith?: DiscountCombinesWithInput;
   nonCombinable?: boolean;
 }
@@ -220,7 +222,9 @@ export class ShopifyDiscountService {
   }
 
   /**
-   * Risolve l'oggetto combinesWith per sconti Basic, BXGY e Code (default tutti true; se nonCombinable === true tutti false).
+   * Risolve l'oggetto combinesWith per sconti Basic, BXGY e Code
+   * (default anti-cumulo: productDiscounts=false, orderDiscounts=false, shippingDiscounts=true;
+   * se nonCombinable === true tutti false).
    */
   resolveCombinesWith(options?: {
     combinesWith?: DiscountCombinesWithInput;
@@ -234,8 +238,8 @@ export class ShopifyDiscountService {
       };
     }
     return {
-      productDiscounts: options?.combinesWith?.productDiscounts ?? true,
-      orderDiscounts: options?.combinesWith?.orderDiscounts ?? true,
+      productDiscounts: options?.combinesWith?.productDiscounts ?? false,
+      orderDiscounts: options?.combinesWith?.orderDiscounts ?? false,
       shippingDiscounts: options?.combinesWith?.shippingDiscounts ?? true,
     };
   }
@@ -742,6 +746,15 @@ export class ShopifyDiscountService {
         ...(params.appliesOncePerCustomer !== undefined
           ? { appliesOncePerCustomer: params.appliesOncePerCustomer }
           : {}),
+        ...(params.minimumSubtotal !== undefined && params.minimumSubtotal !== null
+          ? {
+              minimumRequirement: {
+                subtotal: {
+                  greaterThanOrEqualToSubtotal: Number(params.minimumSubtotal).toFixed(2),
+                },
+              },
+            }
+          : {}),
       },
     };
 
@@ -807,6 +820,16 @@ export class ShopifyDiscountService {
     }
     if (params.appliesOncePerCustomer !== undefined) {
       basicCodeDiscount.appliesOncePerCustomer = params.appliesOncePerCustomer;
+    }
+    if (params.minimumSubtotal !== undefined) {
+      basicCodeDiscount.minimumRequirement =
+        params.minimumSubtotal === null
+          ? null
+          : {
+              subtotal: {
+                greaterThanOrEqualToSubtotal: Number(params.minimumSubtotal).toFixed(2),
+              },
+            };
     }
     if (value !== undefined || items !== undefined) {
       basicCodeDiscount.customerGets = {
@@ -1058,8 +1081,8 @@ export class ShopifyDiscountService {
         try {
           if (typename === 'DiscountAutomaticBasic') {
             if (
-              cw?.productDiscounts === true &&
-              cw?.orderDiscounts === true &&
+              cw?.productDiscounts === false &&
+              cw?.orderDiscounts === false &&
               cw?.shippingDiscounts === true
             ) {
               alreadyAligned++;
@@ -1067,16 +1090,16 @@ export class ShopifyDiscountService {
             }
             await this.updateAutomaticBasicDiscount(node.id, {
               combinesWith: {
-                productDiscounts: true,
-                orderDiscounts: true,
+                productDiscounts: false,
+                orderDiscounts: false,
                 shippingDiscounts: true,
               },
             });
             updated++;
           } else if (typename === 'DiscountAutomaticBxgy') {
             if (
-              cw?.productDiscounts === true &&
-              cw?.orderDiscounts === true &&
+              cw?.productDiscounts === false &&
+              cw?.orderDiscounts === false &&
               cw?.shippingDiscounts === true
             ) {
               alreadyAligned++;
@@ -1084,8 +1107,8 @@ export class ShopifyDiscountService {
             }
             await this.updateAutomaticBxgyDiscount(node.id, {
               combinesWith: {
-                productDiscounts: true,
-                orderDiscounts: true,
+                productDiscounts: false,
+                orderDiscounts: false,
                 shippingDiscounts: true,
               },
             });

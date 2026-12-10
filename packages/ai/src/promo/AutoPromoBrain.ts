@@ -2,6 +2,7 @@ import { log as logger, env, isDatabaseSafeToWrite } from '@archelia/core';
 import { prisma } from '@archelia/database';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { shopifyClient, shopifyDiscountService } from '@archelia/shopify';
+import { sanitizeOmnibusSlogan } from './omnibusSanitizer.js';
 
 const ROME_TIMEZONE = 'Europe/Rome';
 
@@ -147,16 +148,21 @@ function getRandomItem(arr: any[]) {
 export async function generateAiSlogan(
   title: string,
   discount: number,
-  type: 'Flash Deal' | 'Dead Stock' | 'Hourly Standard Deal'
+  type: 'Flash Deal' | 'Dead Stock' | 'Hourly Standard Deal' | 'Weekly Selection'
 ): Promise<{ titolo: string; desc: string }> {
   try {
     const model = getGenAI().getGenerativeModel({ model: 'gemini-2.5-flash' });
     const prompt = `
 Sei un esperto copywriter per l'e-commerce di ferramenta "Archelia".
-Stiamo scontando questo prodotto del ${discount}% (${type}): "${title}".
+Stiamo applicando uno sconto del ${discount}% (${type}): "${title}".
 Scrivi:
-1) Un titolo promozionale esplosivo (max 5 parole).
-2) Una brevissima descrizione accattivante che crei FOMO (urgente, max 15 parole).
+1) Un titolo promozionale chiaro e professionale (max 5 parole).
+2) Una brevissima descrizione informativa e trasparente per la settimana corrente (max 15 parole).
+
+REGOLE TASSATIVE (Direttiva Omnibus Art. 17-bis):
+- È VIETATO usare le espressioni: "a metà prezzo", "prezzo folle", "prezzo choc", "prezzo shock", "a costo zero", "10 bestseller".
+- È VIETATO inserire tag tecnici come "[FLASH]" o "[ID:...]".
+- Non inventare urgenze false o scarsità fittizie.
 
 Rispondi SOLO in formato JSON:
 {"titolo": "...", "desc": "..."}
@@ -164,13 +170,21 @@ Rispondi SOLO in formato JSON:
     const result = await model.generateContent(prompt);
     const text = result.response.text();
     const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (jsonMatch) return JSON.parse(jsonMatch[0]);
+    if (jsonMatch) {
+      return sanitizeOmnibusSlogan(JSON.parse(jsonMatch[0]), discount);
+    }
   } catch (e: any) {
     logger.warn(`Gemini ha fallito la generazione slogan. Fallback. Motivo: ${e.message}`, {
       module: 'ai-promo',
     });
   }
-  return { titolo: `Offerta -${discount}%`, desc: `Acquista ora prima che finisca!` };
+  return sanitizeOmnibusSlogan(
+    {
+      titolo: `Selezione della Settimana -${discount}%`,
+      desc: `Articoli selezionati in promozione fino a domenica.`,
+    },
+    discount
+  );
 }
 
 function extractRomeCalendarParts(now: Date): { year: number; month: number; day: number } {
@@ -288,6 +302,125 @@ export function getItalyEndOfDayISOString(isToday: boolean, now: Date = new Date
   );
 }
 
+export interface WeeklyPromoWindow {
+  mondayDateStr: string;
+  sundayDateStr: string;
+  startsAtIso: string;
+  endsAtIso: string;
+}
+
+/**
+ * Calcola la finestra settimanale corrente in fuso Europe/Rome:
+ * Lunedì 00:00:00 -> Domenica 23:59:59.
+ */
+export function getItalyWeeklyWindow(now: Date = new Date()): WeeklyPromoWindow {
+  const base = extractRomeCalendarParts(now);
+  const currentUtcMidnight = new Date(Date.UTC(base.year, base.month - 1, base.day));
+  const dayOfWeek = currentUtcMidnight.getUTCDay(); // 0=Dom, 1=Lun, ..., 6=Sab
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+  const mondayUtc = new Date(Date.UTC(base.year, base.month - 1, base.day + diffToMonday));
+  const sundayUtc = new Date(Date.UTC(base.year, base.month - 1, base.day + diffToMonday + 6));
+
+  const formatYmd = (d: Date) => {
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  return {
+    mondayDateStr: formatYmd(mondayUtc),
+    sundayDateStr: formatYmd(sundayUtc),
+    startsAtIso: buildRomeIsoTimestamp(
+      mondayUtc.getUTCFullYear(),
+      mondayUtc.getUTCMonth() + 1,
+      mondayUtc.getUTCDate(),
+      0,
+      0,
+      0
+    ),
+    endsAtIso: buildRomeIsoTimestamp(
+      sundayUtc.getUTCFullYear(),
+      sundayUtc.getUTCMonth() + 1,
+      sundayUtc.getUTCDate(),
+      23,
+      59,
+      59
+    ),
+  };
+}
+
+export function hasNonEmptyImageUrls(imageUrls: unknown): boolean {
+  if (Array.isArray(imageUrls)) {
+    return imageUrls.some((url) => typeof url === 'string' && url.trim().length > 0);
+  }
+  if (typeof imageUrls === 'string') {
+    const trimmed = imageUrls.trim();
+    if (!trimmed || trimmed === '[]' || trimmed === 'null') return false;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.some((url) => typeof url === 'string' && url.trim().length > 0);
+      }
+    } catch {
+      return trimmed.length > 0;
+    }
+  }
+  return false;
+}
+
+export function resolveWeeklySelectionDiscount(configuredDiscount?: number | null): 12 | 15 {
+  return configuredDiscount === 15 ? 15 : 12;
+}
+
+function toUpperStringSet(raw: unknown): Set<string> {
+  const set = new Set<string>();
+  const arr = Array.isArray(raw) ? raw : [];
+  for (const item of arr) {
+    const clean = String(item ?? '').trim().toUpperCase();
+    if (clean) set.add(clean);
+  }
+  return set;
+}
+
+export function isProductInB2bBlacklist(
+  product: {
+    sku?: string | null;
+    brand?: string | null;
+    productGroup?: string | null;
+    family?: string | null;
+    category?: string | null;
+  },
+  blacklistRule?: {
+    brands?: unknown;
+    productGroups?: unknown;
+    families?: unknown;
+    categories?: unknown;
+    products?: unknown;
+  } | null
+): boolean {
+  if (!blacklistRule) return false;
+  const skuSet = toUpperStringSet(blacklistRule.products);
+  const brandSet = toUpperStringSet(blacklistRule.brands);
+  const groupSet = toUpperStringSet(blacklistRule.productGroups);
+  const familySet = toUpperStringSet(blacklistRule.families);
+  const categorySet = toUpperStringSet(blacklistRule.categories);
+
+  const check = (set: Set<string>, val?: string | null) => {
+    const clean = String(val ?? '').trim().toUpperCase();
+    return clean.length > 0 && set.has(clean);
+  };
+
+  return (
+    check(skuSet, product.sku) ||
+    check(brandSet, product.brand) ||
+    check(groupSet, product.productGroup) ||
+    check(familySet, product.family) ||
+    check(categorySet, product.category)
+  );
+}
+
 function normalizeCandidateRow<T extends { shopifyId?: string | null; stock?: number | null; stockEk?: number | null }>(
   row: T
 ): (T & { shopifyId: string; totalStock: number }) | null {
@@ -309,7 +442,8 @@ async function fetchDynamicCandidates(
   targetCategories: string[],
   excludeSkus: string[] = [],
   minRequiredCount: number = 1,
-  minCombinedStock: number = 3
+  minCombinedStock: number = 3,
+  extraFilter?: (p: any) => boolean
 ): Promise<any[]> {
   let offsetDays = initialMonths * 30;
   if (offsetDays < 0) offsetDays = 0;
@@ -335,6 +469,7 @@ async function fetchDynamicCandidates(
         family: true,
         category: true,
         soldCount: true,
+        imageUrls: true,
       },
     });
 
@@ -347,6 +482,7 @@ async function fetchDynamicCandidates(
     if (targetGroups.length > 0) candidates = candidates.filter((p: any) => p.productGroup && targetGroups.includes(p.productGroup));
     if (targetFamilies.length > 0) candidates = candidates.filter((p: any) => p.family && targetFamilies.includes(p.family));
     if (targetCategories.length > 0) candidates = candidates.filter((p: any) => p.category && targetCategories.includes(p.category));
+    if (extraFilter) candidates = candidates.filter(extraFilter);
 
     if (candidates.length >= minRequiredCount) {
       if (offsetDays < initialMonths * 30) {
@@ -385,16 +521,6 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
   let {
     deadStockDiscount,
     deadStockMonths,
-    deadStockItemCount,
-    flashDealDiscount,
-    flashDealsPerDay,
-    flashDealDurations,
-    flashDealHours,
-    standardHourlyDiscount,
-    standardHourlyPerDay,
-    standardHourlyMonths,
-    standardHourlyDurations,
-    standardHourlyHours,
     blacklistedCategories,
     sloganMode,
     staticSlogans,
@@ -405,19 +531,23 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
     dailyTargetGroups,
     dailyTargetFamilies,
     dailyTargetCategories,
-    flashTargetBrands,
-    flashTargetGroups,
-    flashTargetFamilies,
-    flashTargetCategories,
-    stdTargetBrands,
-    stdTargetGroups,
-    stdTargetFamilies,
-    stdTargetCategories,
     aiAutopilotEnabled,
     aiPrioritySkus,
   } = settings;
 
-  const targetDateStr = getItalyTargetDateString(isManualToday);
+  // Fase 2 Omnibus: spegnimento definitivo dei 9 slot orari/Flash `archelia_orario`
+  if (flashDealsEnabled || standardHourlyEnabled) {
+    logger.info(
+      '⏭️ Slot orari/Flash `archelia_orario` disattivati definitivamente (Fase 2 Omnibus): skip creazione anche se abilitati nel DB.',
+      { module: 'ai-promo' }
+    );
+  }
+  flashDealsEnabled = false;
+  standardHourlyEnabled = false;
+
+  const weeklyWindow = getItalyWeeklyWindow();
+  const todayRomeStr = getItalyTargetDateString(true);
+  const targetDateStr = weeklyWindow.sundayDateStr;
 
   const GET_ACTIVE = `
     query {
@@ -437,58 +567,41 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
     const activeData = await gql(GET_ACTIVE);
     activeDataPayload = activeData;
     if (dailyDealsEnabled) {
-      const hasDaily = activeData?.giornaliero?.edges?.some((e: any) => {
-        const val = e.node.fields.find((f: any) => f.key === 'giorno_di_validita')?.value;
-        return val === targetDateStr;
+      const existingWeekly = activeData?.giornaliero?.edges?.find((e: any) => {
+        const val = String(
+          e.node.fields.find((f: any) => f.key === 'giorno_di_validita')?.value ?? ''
+        )
+          .trim()
+          .slice(0, 10);
+        return val.length === 10 && val >= todayRomeStr && val <= weeklyWindow.sundayDateStr;
       });
-      if (hasDaily) {
-        if (isManualToday) {
-          logger.info(
-            `⚠️ Daily Deal trovato per il ${targetDateStr}, ma procedo lo stesso (Forza Manuale).`,
-            { module: 'ai-promo' }
-          );
-        } else {
-          logger.info(
-            `🚫 Daily Deal già presente per il ${targetDateStr}. Skippo generazione per evitare duplicati.`,
-            { module: 'ai-promo' }
-          );
-          dailyDealsEnabled = false;
-        }
+      if (existingWeekly) {
+        const existingValidDay = existingWeekly.node.fields.find(
+          (f: any) => f.key === 'giorno_di_validita'
+        )?.value;
+        logger.info(
+          `🚫 Selezione della Settimana già attiva e non scaduta per la settimana corrente (valida fino a ${existingValidDay}). Skip rigenerazione.`,
+          { module: 'ai-promo' }
+        );
+        dailyDealsEnabled = false;
       }
     }
-    if (flashDealsEnabled || standardHourlyEnabled) {
-      const hasOrario = activeData?.orario?.edges?.some((e: any) => {
-        const val = e.node.fields.find((f: any) => f.key === 'inizio')?.value;
-        return val && val.startsWith(targetDateStr);
-      });
-      if (hasOrario) {
-        if (isManualToday) {
-          logger.info(
-            `⚠️ Offerte trovate per il ${targetDateStr}, ma procedo lo stesso (Forza Manuale).`,
-            { module: 'ai-promo' }
-          );
-        } else {
-          logger.info(
-            `🚫 Offerte a Tempo/Flash già presenti per il ${targetDateStr}. Skippo generazione per evitare duplicati.`,
-            { module: 'ai-promo' }
-          );
-          flashDealsEnabled = false;
-          standardHourlyEnabled = false;
-        }
-      }
-    }
-    if (!dailyDealsEnabled && !flashDealsEnabled && !standardHourlyEnabled) {
-      logger.info('🛑 Tutte le promozioni per domani sono già state generate. Uscita sicura.', {
+    if (!dailyDealsEnabled) {
+      logger.info('🛑 Nessuna nuova Selezione della Settimana da generare. Uscita sicura.', {
         module: 'ai-promo',
       });
-      return;
+      return { success: true, skipped: true };
     }
   } catch (e: any) {
     logger.error('Errore durante check idempotenza: ' + e.message, { module: 'ai-promo' });
   }
 
+  const b2bBlacklistRule = await (prisma as any).shopifyBlacklistRule
+    ?.findUnique?.({ where: { id: 'singleton' } })
+    .catch(() => null);
+
   let allCandidates: any[] = [];
-  if (dailyDealsEnabled || flashDealsEnabled || standardHourlyEnabled) {
+  if (dailyDealsEnabled) {
     const rawAllCandidates = await prisma.product.findMany({
       where: {
         publishedOnWeb: true,
@@ -510,12 +623,19 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
         family: true,
         category: true,
         soldCount: true,
+        imageUrls: true,
       },
     });
 
     allCandidates = rawAllCandidates
       .map(normalizeCandidateRow)
-      .filter((p): p is NonNullable<typeof p> => p !== null && p.totalStock >= 3);
+      .filter(
+        (p): p is NonNullable<typeof p> =>
+          p !== null &&
+          p.totalStock >= 5 &&
+          hasNonEmptyImageUrls(p.imageUrls) &&
+          !isProductInB2bBlacklist(p, b2bBlacklistRule)
+      );
   }
 
   const candidateByGid = new Map<string, any>();
@@ -636,10 +756,12 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
     }
   }
 
-  let pickedFlashes: any[] = [];
-
-  // ─── DAILY DEALS ───
+  // ─── SELEZIONE DELLA SETTIMANA (7 GIORNI: LUN 00:00 -> DOM 23:59 EUROPE/ROME, SOLO ON-SITE FUORI DA GMC) ───
   if (dailyDealsEnabled) {
+    const WEEKLY_TARGET_MIN = 15;
+    const WEEKLY_TARGET_MAX = 20;
+    const weeklyDiscount = resolveWeeklySelectionDiscount(deadStockDiscount);
+
     const dailyBaseWhere = {
       publishedOnWeb: true,
       OR: [{ stock: { gte: 1 } }, { stockEk: { gte: 1 } }],
@@ -649,18 +771,12 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
       ...(blacklistedCategories.length > 0 ? { family: { notIn: blacklistedCategories } } : {}),
     };
 
-    let dailyBaseCountCandidates = allCandidates;
-    if (dailyTargetBrands.length > 0) dailyBaseCountCandidates = dailyBaseCountCandidates.filter((p) => p.brand && dailyTargetBrands.includes(p.brand));
-    if (dailyTargetGroups.length > 0) dailyBaseCountCandidates = dailyBaseCountCandidates.filter((p) => p.productGroup && dailyTargetGroups.includes(p.productGroup));
-    if (dailyTargetFamilies.length > 0) dailyBaseCountCandidates = dailyBaseCountCandidates.filter((p) => p.family && dailyTargetFamilies.includes(p.family));
-    if (dailyTargetCategories.length > 0) dailyBaseCountCandidates = dailyBaseCountCandidates.filter((p) => p.category && dailyTargetCategories.includes(p.category));
+    const isEligibleWeeklyCandidate = (p: any): boolean =>
+      hasNonEmptyImageUrls(p.imageUrls) &&
+      !isProductInB2bBlacklist(p, b2bBlacklistRule) &&
+      getCombinedCandidateStock(p) >= 5;
 
-    const dynamicMinDaily = Math.max(
-      deadStockItemCount,
-      Math.ceil(dailyBaseCountCandidates.length * 0.2)
-    );
-
-    const dailyCandidates = await fetchDynamicCandidates(
+    const weeklyCandidates = await fetchDynamicCandidates(
       dailyBaseWhere,
       deadStockMonths,
       dailyTargetBrands,
@@ -668,45 +784,65 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
       dailyTargetFamilies,
       dailyTargetCategories,
       globalBlacklistSkus,
-      dynamicMinDaily,
-      3
+      WEEKLY_TARGET_MAX,
+      5,
+      isEligibleWeeklyCandidate
     );
 
-    const neededDaily = deadStockItemCount;
-    const aiForDaily = availableAiCandidates.splice(0, Math.ceil(neededDaily * 0.5));
-    let dailyRand = dailyCandidates.filter((c: any) => !aiForDaily.some((ai: any) => ai.sku === c.sku));
-    dailyRand = dailyRand.sort(() => 0.5 - Math.random()).slice(0, neededDaily - aiForDaily.length);
-
-    const dailyDealPool = [...aiForDaily, ...dailyRand].sort(
-      (a, b) => (a.soldCount || 0) - (b.soldCount || 0)
+    const aiForWeekly = availableAiCandidates
+      .filter(isEligibleWeeklyCandidate)
+      .slice(0, Math.ceil(WEEKLY_TARGET_MAX * 0.5));
+    let weeklyRand = weeklyCandidates.filter(
+      (c: any) => !aiForWeekly.some((ai: any) => ai.sku === c.sku)
     );
+    weeklyRand = weeklyRand
+      .sort(() => 0.5 - Math.random())
+      .slice(0, Math.max(0, WEEKLY_TARGET_MAX - aiForWeekly.length));
 
-    if (dailyDealPool.length > 0) {
-      dailyDealPool.forEach((p) => {
+    const weeklyPool = [...aiForWeekly, ...weeklyRand]
+      .slice(0, WEEKLY_TARGET_MAX)
+      .sort((a, b) => (a.soldCount || 0) - (b.soldCount || 0));
+
+    if (weeklyPool.length < WEEKLY_TARGET_MIN) {
+      logger.warn(
+        `⚠️ Selezione della Settimana: trovati solo ${weeklyPool.length} SKU idonei (target ${WEEKLY_TARGET_MIN}-${WEEKLY_TARGET_MAX}, filtri: imageUrls non vuoto, no blacklist B2B, stock+stockEk >= 5).`,
+        { module: 'ai-promo' }
+      );
+    }
+
+    if (weeklyPool.length > 0) {
+      weeklyPool.forEach((p) => {
         if (!globalBlacklistSkus.includes(p.sku)) globalBlacklistSkus.push(p.sku);
       });
       logger.info(
-        `Generazione Daily Deal con ${dailyDealPool.length} prodotti (sconto ${deadStockDiscount}%)...`,
+        `Generazione Selezione della Settimana (${weeklyWindow.mondayDateStr} -> ${weeklyWindow.sundayDateStr}) con ${weeklyPool.length} prodotti (sconto -${weeklyDiscount}%, solo on-site fuori da GMC)...`,
         { module: 'ai-promo' }
       );
 
-      let copy = { titolo: 'Svuotatutto Magazzino', desc: 'Occasione del giorno irripetibile!' };
+      let copy = sanitizeOmnibusSlogan(
+        {
+          titolo: `Selezione della Settimana -${weeklyDiscount}%`,
+          desc: 'Articoli selezionati in promozione fino a domenica.',
+        },
+        weeklyDiscount
+      );
       if (sloganMode === 'STATIC') {
         const s = getRandomItem(staticSlogans);
         if (s) {
-          copy.titolo = s;
-          copy.desc = 'Offerta limitata';
+          copy = sanitizeOmnibusSlogan(
+            { titolo: s, desc: 'Articoli selezionati validi fino a domenica.' },
+            weeklyDiscount
+          );
         }
       } else {
         copy = await generateAiSlogan(
-          'Selezione di 10 prodotti Bestseller',
-          deadStockDiscount,
-          'Dead Stock'
+          `Selezione della Settimana (${weeklyPool.length} articoli ferramenta e fai da te)`,
+          weeklyDiscount,
+          'Weekly Selection'
         );
       }
 
-      const gids = dailyDealPool.map((p) => normalizeAutoPromoProductGid(p.shopifyId));
-      const finalDateStr = getItalyTargetDateString(isManualToday);
+      const gids = weeklyPool.map((p) => normalizeAutoPromoProductGid(p.shopifyId));
 
       const moResponse = await gql(CREATE_METAOBJECT, {
         metaobject: {
@@ -715,8 +851,8 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
           fields: [
             { key: 'slogan', value: `${copy.titolo} - ${copy.desc}` },
             { key: 'prodotti', value: JSON.stringify(gids) },
-            { key: 'sconto', value: deadStockDiscount.toString() },
-            { key: 'giorno_di_validita', value: finalDateStr },
+            { key: 'sconto', value: weeklyDiscount.toString() },
+            { key: 'giorno_di_validita', value: weeklyWindow.sundayDateStr },
           ],
         },
       });
@@ -725,9 +861,9 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
       if (moId) {
         let discountCreated = false;
         try {
-          const sAt = getItalyISOStringForHour(0, isManualToday);
-          const eAt = getItalyEndOfDayISOString(isManualToday);
-          const pct = deadStockDiscount / 100;
+          const sAt = weeklyWindow.startsAtIso;
+          const eAt = weeklyWindow.endsAtIso;
+          const pct = weeklyDiscount / 100;
           await shopifyDiscountService.createAutomaticBasicDiscount({
             title: copy.titolo,
             metaobjectId: moId,
@@ -744,7 +880,7 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
                 promoType: 'DAILY_DEAL',
                 title: copy.titolo,
                 description: copy.desc,
-                discount: deadStockDiscount,
+                discount: weeklyDiscount,
                 productGids: gids,
                 shopifyMetaId: moId,
                 startsAt: new Date(sAt),
@@ -753,270 +889,12 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
             });
           }
         } catch (e: any) {
-          logger.error(`Fallita schedulazione Sconto Nativo o DB per Daily Deal: ${e.message}`, {
-            module: 'ai-promo',
-          });
-          if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Daily Deal');
-        }
-      }
-    }
-  }
-
-  // ─── FLASH DEALS ───
-  if (flashDealsEnabled) {
-    let flashCandidates = allCandidates.filter(
-      (p) =>
-        !globalBlacklistSkus.includes(p.sku) &&
-        p.price >= 30 &&
-        p.price <= 99 &&
-        getCombinedCandidateStock(p) >= 1
-    );
-
-    if (flashTargetBrands.length > 0) flashCandidates = flashCandidates.filter((p) => p.brand && flashTargetBrands.includes(p.brand));
-    if (flashTargetGroups.length > 0) flashCandidates = flashCandidates.filter((p) => p.productGroup && flashTargetGroups.includes(p.productGroup));
-    if (flashTargetFamilies.length > 0) flashCandidates = flashCandidates.filter((p) => p.family && flashTargetFamilies.includes(p.family));
-    if (flashTargetCategories.length > 0) flashCandidates = flashCandidates.filter((p) => p.category && flashTargetCategories.includes(p.category));
-
-    const neededFlash = flashDealsPerDay;
-    const aiForFlash = availableAiCandidates.splice(0, Math.ceil(neededFlash * 0.5));
-    let flashRand = flashCandidates.filter((c: any) => !aiForFlash.some((ai: any) => ai.sku === c.sku));
-    flashRand = flashRand.sort(() => 0.5 - Math.random()).slice(0, neededFlash - aiForFlash.length);
-
-    pickedFlashes = [...aiForFlash, ...flashRand].sort(
-      (a, b) => (a.soldCount || 0) - (b.soldCount || 0)
-    );
-
-    if (pickedFlashes.length > 0) {
-      pickedFlashes.forEach((p) => {
-        if (!globalBlacklistSkus.includes(p.sku)) globalBlacklistSkus.push(p.sku);
-      });
-      logger.info(
-        `Pianificazione di ${pickedFlashes.length} Flash Deals per domani (sconto ${flashDealDiscount}%)...`,
-        { module: 'ai-promo' }
-      );
-
-      const basiOrarie = flashDealHours
-        .split(',')
-        .map((h) => parseFloat(h.trim()))
-        .filter((h) => !isNaN(h));
-      if (basiOrarie.length === 0) basiOrarie.push(10);
-
-      const basiDurate = flashDealDurations
-        .split(',')
-        .map((d) => parseFloat(d.trim()))
-        .filter((d) => !isNaN(d));
-      if (basiDurate.length === 0) basiDurate.push(1);
-
-      for (let i = 0; i < pickedFlashes.length; i++) {
-        const prod = pickedFlashes[i];
-        const prodGid = normalizeAutoPromoProductGid(prod.shopifyId);
-        const hour = basiOrarie[i % basiOrarie.length];
-        const duration = basiDurate[i % basiDurate.length];
-
-        const inizioIso = getItalyISOStringForHour(hour, isManualToday);
-        const fineIso = getItalyISOStringForHour(hour + duration, isManualToday);
-
-        let copy = { titolo: 'Offertissima Lampo', desc: '1 Solo Pezzo Disponibile!' };
-        if (sloganMode === 'STATIC') {
-          const s = getRandomItem(staticSlogans);
-          if (s) {
-            copy.titolo = s;
-            copy.desc = 'Vendita lampo. 1 pezzo residuo.';
-          }
-        } else {
-          copy = await generateAiSlogan(prod.title || prod.sku, flashDealDiscount, 'Flash Deal');
-        }
-
-        const moResponse = await gql(CREATE_METAOBJECT, {
-          metaobject: {
-            type: 'archelia_orario',
-            capabilities: { publishable: { status: 'ACTIVE' } },
-            fields: [
-              { key: 'slogan', value: `[FLASH] ${copy.titolo} - ${copy.desc}` },
-              { key: 'prodotto', value: prodGid },
-              { key: 'sconto', value: flashDealDiscount.toString() },
-              { key: 'inizio', value: inizioIso },
-              { key: 'fine', value: fineIso },
-            ],
-          },
-        });
-
-        const moId = moResponse?.metaobjectCreate?.metaobject?.id;
-        if (moId) {
-          let discountCreated = false;
-          try {
-            const pct = flashDealDiscount / 100;
-            await shopifyDiscountService.createAutomaticBasicDiscount({
-              title: copy.titolo,
-              metaobjectId: moId,
-              startsAt: inizioIso,
-              endsAt: fineIso,
-              percentage: pct,
-              productGids: [prodGid],
-            });
-            discountCreated = true;
-
-            if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
-              await prisma.aiPromoEvent.create({
-                data: {
-                  promoType: 'FLASH_DEAL',
-                  title: copy.titolo,
-                  description: copy.desc,
-                  discount: flashDealDiscount,
-                  productGids: [prodGid],
-                  shopifyMetaId: moId,
-                  startsAt: new Date(inizioIso),
-                  endsAt: new Date(fineIso),
-                },
-              });
-            }
-          } catch (e: any) {
-            logger.error(`Fallita schedulazione Sconto Nativo o DB per Flash Deal: ${e.message}`, {
-              module: 'ai-promo',
-            });
-            if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Flash Deal');
-          }
-        }
-      }
-    }
-  }
-
-  // ─── HOURLY DEALS NORMALI ───
-  if (standardHourlyEnabled) {
-    const stdBaseWhere = {
-      publishedOnWeb: true,
-      price: { gte: 30 },
-      OR: [{ stock: { gte: 1 } }, { stockEk: { gte: 1 } }],
-      shopifyId: { not: null },
-      shopifyStatus: 'ACTIVE',
-      ...(blacklistedCategories.length > 0 ? { category: { notIn: blacklistedCategories } } : {}),
-      ...(blacklistedCategories.length > 0 ? { family: { notIn: blacklistedCategories } } : {}),
-    };
-
-    let baseStdCandidates = allCandidates.filter((p) => p.price >= 30);
-    if (stdTargetBrands.length > 0) baseStdCandidates = baseStdCandidates.filter((p) => p.brand && stdTargetBrands.includes(p.brand));
-    if (stdTargetGroups.length > 0) baseStdCandidates = baseStdCandidates.filter((p) => p.productGroup && stdTargetGroups.includes(p.productGroup));
-    if (stdTargetFamilies.length > 0) baseStdCandidates = baseStdCandidates.filter((p) => p.family && stdTargetFamilies.includes(p.family));
-    if (stdTargetCategories.length > 0) baseStdCandidates = baseStdCandidates.filter((p) => p.category && stdTargetCategories.includes(p.category));
-
-    baseStdCandidates = baseStdCandidates.filter((p) => !globalBlacklistSkus.includes(p.sku));
-    const dynamicMinStd = Math.max(
-      standardHourlyPerDay,
-      Math.ceil(baseStdCandidates.length * 0.2)
-    );
-
-    const pickedStdHourlyAll = await fetchDynamicCandidates(
-      stdBaseWhere,
-      standardHourlyMonths,
-      stdTargetBrands,
-      stdTargetGroups,
-      stdTargetFamilies,
-      stdTargetCategories,
-      globalBlacklistSkus,
-      dynamicMinStd,
-      3
-    );
-
-    const neededStd = standardHourlyPerDay;
-    const aiForStd = availableAiCandidates.splice(0, Math.ceil(neededStd * 0.5));
-    let stdRand = pickedStdHourlyAll.filter((c: any) => !aiForStd.some((ai: any) => ai.sku === c.sku));
-    stdRand = stdRand.sort(() => 0.5 - Math.random()).slice(0, neededStd - aiForStd.length);
-
-    const pickedStdHourly = [...aiForStd, ...stdRand].sort(
-      (a, b) => (a.soldCount || 0) - (b.soldCount || 0)
-    );
-
-    if (pickedStdHourly.length > 0) {
-      logger.info(
-        `Pianificazione di ${pickedStdHourly.length} Promo Orarie (Svuotamagazzino) per domani...`,
-        { module: 'ai-promo' }
-      );
-
-      const basiOrarieStd = standardHourlyHours
-        .split(',')
-        .map((h) => parseFloat(h.trim()))
-        .filter((h) => !isNaN(h));
-      if (basiOrarieStd.length === 0) basiOrarieStd.push(11);
-
-      const basiDurateStd = standardHourlyDurations
-        .split(',')
-        .map((d) => parseFloat(d.trim()))
-        .filter((d) => !isNaN(d));
-      if (basiDurateStd.length === 0) basiDurateStd.push(1);
-
-      for (let i = 0; i < pickedStdHourly.length; i++) {
-        const prod = pickedStdHourly[i];
-        const prodGid = normalizeAutoPromoProductGid(prod.shopifyId);
-        const hour = basiOrarieStd[i % basiOrarieStd.length];
-        const duration = basiDurateStd[i % basiDurateStd.length];
-
-        const inizioIso = getItalyISOStringForHour(hour, isManualToday);
-        const fineIso = getItalyISOStringForHour(hour + duration, isManualToday);
-
-        let copy = { titolo: 'Svuotatutto Magazzino', desc: 'Offerta a Tempo Limitato!' };
-        if (sloganMode === 'STATIC') {
-          const s = getRandomItem(staticSlogans);
-          if (s) {
-            copy.titolo = s;
-            copy.desc = 'Prezzo tagliato per poche ore.';
-          }
-        } else {
-          copy = await generateAiSlogan(
-            prod.title || prod.sku,
-            standardHourlyDiscount,
-            'Hourly Standard Deal'
+          logger.error(
+            `Fallita schedulazione Sconto Nativo o DB per Selezione della Settimana: ${e.message}`,
+            { module: 'ai-promo' }
           );
-        }
-
-        const moResponse = await gql(CREATE_METAOBJECT, {
-          metaobject: {
-            type: 'archelia_orario',
-            capabilities: { publishable: { status: 'ACTIVE' } },
-            fields: [
-              { key: 'slogan', value: `${copy.titolo} - ${copy.desc}` },
-              { key: 'prodotto', value: prodGid },
-              { key: 'sconto', value: standardHourlyDiscount.toString() },
-              { key: 'inizio', value: inizioIso },
-              { key: 'fine', value: fineIso },
-            ],
-          },
-        });
-
-        const moId = moResponse?.metaobjectCreate?.metaobject?.id;
-        if (moId) {
-          let discountCreated = false;
-          try {
-            const pct = standardHourlyDiscount / 100;
-            await shopifyDiscountService.createAutomaticBasicDiscount({
-              title: copy.titolo,
-              metaobjectId: moId,
-              startsAt: inizioIso,
-              endsAt: fineIso,
-              percentage: pct,
-              productGids: [prodGid],
-            });
-            discountCreated = true;
-
-            if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
-              await prisma.aiPromoEvent.create({
-                data: {
-                  promoType: 'STANDARD_HOURLY',
-                  title: copy.titolo,
-                  description: copy.desc,
-                  discount: standardHourlyDiscount,
-                  productGids: [prodGid],
-                  shopifyMetaId: moId,
-                  startsAt: new Date(inizioIso),
-                  endsAt: new Date(fineIso),
-                },
-              });
-            }
-          } catch (e: any) {
-            logger.error(
-              `Fallita schedulazione Sconto Nativo o DB per Standard Hourly Deal: ${e.message}`,
-              { module: 'ai-promo' }
-            );
-            if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Standard Hourly Deal');
+          if (!discountCreated) {
+            await rollbackOrphanPromoMetaobject(moId, 'Selezione della Settimana');
           }
         }
       }
@@ -1024,114 +902,19 @@ export async function runAiBrainCron(isManualToday: boolean = false) {
   }
 
   logger.info(
-    '🧠 Cervello AI: Tutte le schedulazioni per domani sono state trasmesse a Shopify con successo.',
+    '🧠 Cervello AI: Selezione della Settimana elaborata con successo (slot archelia_orario disattivati).',
     { module: 'ai-promo' }
   );
   return { success: true };
 }
 
 export async function triggerImmediateFlashDeal() {
-  logger.info('🧪 TEST MODE: Forzo la creazione di 1 Flash Deal con scadenza immediata.', {
-    module: 'ai-promo',
-  });
-
-  const settings = await prisma.autoPromoSettings.findUnique({ where: { id: 'singleton' } });
-  if (!settings || !settings.isActive) {
-    throw new Error('AutoPromo Engine SPENTO. Accendilo dalla Dashboard prima di testare.');
-  }
-
-  const { flashDealDiscount, flashDealDurations, sloganMode, staticSlogans } = settings;
-
-  const basiDurate = (flashDealDurations || '1')
-    .split(',')
-    .map((d) => parseFloat(d.trim()))
-    .filter((d) => !isNaN(d));
-  const baseDuration = basiDurate.length > 0 ? basiDurate[0] : 1;
-
-  const rawCandidates = await prisma.product.findMany({
-    where: {
-      publishedOnWeb: true,
-      price: { gte: 30, lte: 99 },
-      OR: [{ stock: { gte: 1 } }, { stockEk: { gte: 1 } }],
-      shopifyId: { not: null },
-      shopifyStatus: 'ACTIVE',
-    },
-    take: 50,
-    select: { title: true, shopifyId: true, sku: true, stock: true, stockEk: true, price: true },
-  });
-
-  const allCandidates = rawCandidates
-    .map(normalizeCandidateRow)
-    .filter((p): p is NonNullable<typeof p> => p !== null && p.totalStock >= 1);
-
-  const prod = allCandidates.sort(() => 0.5 - Math.random())[0];
-  if (!prod) throw new Error('Nessun prodotto compatibile trovato (Prezzo 30-99€, Stock PR+EK > 0).');
-
-  const now = new Date();
-  const tInizio = new Date(now.getTime() + 1000 * 60);
-  const tFine = new Date(tInizio.getTime() + 1000 * 60 * 60 * baseDuration);
-
-  let copy = { titolo: 'Offertissima Lampo', desc: '1 Solo Pezzo Disponibile!' };
-  if (sloganMode === 'STATIC') {
-    const s = getRandomItem(staticSlogans);
-    if (s) {
-      copy.titolo = s;
-      copy.desc = 'Vendita lampo. 1 pezzo residuo.';
-    }
-  } else {
-    copy = await generateAiSlogan(prod.title || prod.sku, flashDealDiscount, 'Flash Deal');
-  }
-
-  const moResponse = await gql(CREATE_METAOBJECT, {
-    metaobject: {
-      type: 'archelia_orario',
-      capabilities: { publishable: { status: 'ACTIVE' } },
-      fields: [
-        { key: 'slogan', value: `[FLASH] ${copy.titolo} - ${copy.desc}` },
-        { key: 'prodotto', value: prod.shopifyId },
-        { key: 'sconto', value: flashDealDiscount.toString() },
-        { key: 'inizio', value: tInizio.toISOString() },
-        { key: 'fine', value: tFine.toISOString() },
-      ],
-    },
-  });
-
-  const moId = moResponse?.metaobjectCreate?.metaobject?.id;
-  if (moId) {
-    let discountCreated = false;
-    try {
-      const pct = flashDealDiscount / 100;
-      await shopifyDiscountService.createAutomaticBasicDiscount({
-        title: copy.titolo,
-        metaobjectId: moId,
-        startsAt: tInizio.toISOString(),
-        endsAt: tFine.toISOString(),
-        percentage: pct,
-        productGids: [prod.shopifyId],
-      });
-      discountCreated = true;
-
-      if (isDatabaseSafeToWrite() && isGlobalWritesEnabled()) {
-        await prisma.aiPromoEvent.create({
-          data: {
-            promoType: 'FLASH_DEAL',
-            title: copy.titolo,
-            description: copy.desc,
-            discount: flashDealDiscount,
-            productGids: [prod.shopifyId],
-            shopifyMetaId: moId,
-            startsAt: tInizio,
-            endsAt: tFine,
-          },
-        });
-      }
-    } catch (e: any) {
-      logger.error(`Fallita schedulazione Sconto Nativo o DB per Test Flash Deal: ${e.message}`, {
-        module: 'ai-promo',
-      });
-      if (!discountCreated) await rollbackOrphanPromoMetaobject(moId, 'Test Flash Deal');
-    }
-  }
-
-  return { success: true, message: `✅ Flash Deal creato: ${prod.sku} | Gemini: "${copy.titolo}"` };
+  logger.info(
+    '⏭️ triggerImmediateFlashDeal ignorato: slot orari/Flash `archelia_orario` disattivati definitivamente (Fase 2 Omnibus).',
+    { module: 'ai-promo' }
+  );
+  return {
+    success: false,
+    message: '⛔ Flash Deal / archelia_orario disattivati definitivamente (Fase 2 Omnibus).',
+  };
 }

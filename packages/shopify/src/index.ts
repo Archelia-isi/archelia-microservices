@@ -3,6 +3,7 @@ export * from './graphql.js';
 export * from './promo/PromoService.js';
 export * from './promo/DiscountService.js';
 export * from './promo/AutoPromoLifecycleService.js';
+export * from './promo/PromoGuardService.js';
 export {
   VariantPromoPriceService,
   variantPromoPriceService,

@@ -749,7 +749,8 @@ export class AutoPromoLifecycleService {
    * 3) Riconcilia eventuali `isFlashPromoLock: true` orfani (es. dopo cancellazione manuale da UI o Shopify Admin);
    * 4) Aggiorna o elimina il metafield Shop `archelia.flash_deals_json`.
    */
-  async syncAutoPromoState(): Promise<SyncAutoPromoStateResult> {
+  async syncAutoPromoState(options?: { purgeAllOrario?: boolean }): Promise<SyncAutoPromoStateResult> {
+    const purgeAllOrario = Boolean(options?.purgeAllOrario);
     const errors: string[] = [];
     let expiredDeleted = 0;
     let soldOutClosed = 0;
@@ -793,10 +794,23 @@ export class AutoPromoLifecycleService {
     for (const mo of orari) {
       const fieldsArr = Array.isArray(mo?.fields) ? mo.fields : [];
       const f = Object.fromEntries(fieldsArr.map((x: any) => [x.key, x.value]));
+      const isFlash = f.slogan ? String(f.slogan).toUpperCase().includes('[FLASH]') : false;
+      const productsGids = f.prodotto ? [normalizeShopifyProductGid(f.prodotto)] : [];
 
       if (!f.prodotto || !f.inizio || !f.fine) {
-        logger.warn(`Skip ${mo?.handle || mo?.id}: campi obbligatori mancanti (prodotto/inizio/fine).`, {
-          module: LOG_MODULE,
+        logger.warn(
+          `Purge ${mo?.handle || mo?.id}: nodo archelia_orario con campi mancanti (prodotto/inizio/fine).`,
+          { module: LOG_MODULE }
+        );
+        jobsToProcess.push({
+          metaobjectId: mo.id,
+          handle: mo.handle || mo.id,
+          type: 'orario',
+          isFlash,
+          isExpired: true,
+          discount: 40,
+          productsGids,
+          slogan: f.slogan || '',
         });
         continue;
       }
@@ -804,14 +818,25 @@ export class AutoPromoLifecycleService {
       const tInizio = new Date(f.inizio);
       const tFine = new Date(f.fine);
       if (Number.isNaN(tInizio.getTime()) || Number.isNaN(tFine.getTime())) {
-        logger.warn(`Skip ${mo?.handle || mo?.id}: formato date inizio/fine non valido.`, {
-          module: LOG_MODULE,
+        logger.warn(
+          `Purge ${mo?.handle || mo?.id}: nodo archelia_orario con formato date inizio/fine non valido.`,
+          { module: LOG_MODULE }
+        );
+        jobsToProcess.push({
+          metaobjectId: mo.id,
+          handle: mo.handle || mo.id,
+          type: 'orario',
+          isFlash,
+          isExpired: true,
+          discount: 40,
+          productsGids,
+          slogan: f.slogan || '',
         });
         continue;
       }
 
-      const isExpired = now.getTime() >= tFine.getTime();
-      // Se non è scaduto e non è ancora iniziato (es. Flash Deal programmato più tardi oggi o domani), preserviamo intatto!
+      const isExpired = purgeAllOrario || now.getTime() >= tFine.getTime();
+      // Se non è scaduto e non è ancora iniziato (es. Flash Deal programmato più tardi oggi o domani), preserviamo intatto (salvo purgeAllOrario)!
       if (!isExpired && now.getTime() < tInizio.getTime()) {
         continue;
       }
@@ -822,33 +847,44 @@ export class AutoPromoLifecycleService {
         metaobjectId: mo.id,
         handle: mo.handle || mo.id,
         type: 'orario',
-        isFlash: f.slogan ? String(f.slogan).toUpperCase().includes('[FLASH]') : false,
+        isFlash,
         isExpired,
         discount: Number.isFinite(parsedDiscount) && parsedDiscount > 0 ? parsedDiscount : 40,
-        productsGids: [normalizeShopifyProductGid(f.prodotto)],
+        productsGids,
         inizioStr: f.inizio,
         fineStr: f.fine,
         slogan: f.slogan || '',
       });
     }
 
-    // Valuta Giornalieri (Daily Deals) su data rigorosa Europe/Rome
+    // Valuta Giornalieri / Selezione Settimanale su data rigorosa Europe/Rome
     for (const mo of giornalieri) {
       const fieldsArr = Array.isArray(mo?.fields) ? mo.fields : [];
       const f = Object.fromEntries(fieldsArr.map((x: any) => [x.key, x.value]));
 
-      if (!f.prodotti || !f.giorno_di_validita) {
+      const validDay = String(f.giorno_di_validita || '').trim().slice(0, 10);
+      if (!f.prodotti || !validDay) {
+        logger.warn(
+          `Purge ${mo?.handle || mo?.id}: nodo archelia_giornaliero con campi mancanti (prodotti/giorno_di_validita).`,
+          { module: LOG_MODULE }
+        );
+        jobsToProcess.push({
+          metaobjectId: mo.id,
+          handle: mo.handle || mo.id,
+          type: 'giornaliero',
+          isFlash: false,
+          isExpired: true,
+          discount: 12,
+          productsGids: [],
+        });
         continue;
       }
-
-      const validDay = String(f.giorno_di_validita).trim().slice(0, 10);
-      if (!validDay) continue;
 
       let isExpired = false;
       if (validDay < todayRomeStr) {
         isExpired = true;
       } else if (validDay > todayRomeStr) {
-        // Offerta giornaliera futura (es. pianificata per domani notte): preserviamo intatta!
+        // Offerta futura o Selezione Settimanale valida fino a domenica: preserviamo intatta!
         continue;
       }
 

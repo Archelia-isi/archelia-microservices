@@ -53,7 +53,7 @@ function createMockClient(
 }
 
 describe('ShopifyDiscountService — Intervento 1: combinesWith & Sconto Percentuale / Fisso', () => {
-  it('createAutomaticBasicDiscount invia di default combinesWith tutti true e formatta correttamente [ID:xxxx]', async () => {
+  it('createAutomaticBasicDiscount invia di default combinesWith anti-cumulo { productDiscounts: false, orderDiscounts: false, shippingDiscounts: true } e formatta correttamente [ID:xxxx]', async () => {
     const { client, calls } = createMockClient(() => ({
       data: {
         discountAutomaticBasicCreate: {
@@ -84,8 +84,8 @@ describe('ShopifyDiscountService — Intervento 1: combinesWith & Sconto Percent
     const input = calls[0].variables.automaticBasicDiscount;
     assert.equal(input.title, 'Flash Trapano [ID:9988]');
     assert.deepEqual(input.combinesWith, {
-      productDiscounts: true,
-      orderDiscounts: true,
+      productDiscounts: false,
+      orderDiscounts: false,
       shippingDiscounts: true,
     });
     assert.deepEqual(input.customerGets, {
@@ -233,7 +233,7 @@ describe('ShopifyDiscountService — Intervento 1: combinesWith & Sconto Percent
 });
 
 describe('ShopifyDiscountService — Intervento 3: BXGY ("Compra X Ottieni Y" & Vault Premi)', () => {
-  it('createAutomaticBxgyDiscount senza percentage esplicito usa 1.0 (100% omaggio gratuito) e combinesWith tutti true', async () => {
+  it('createAutomaticBxgyDiscount senza percentage esplicito usa 1.0 (100% omaggio gratuito) e combinesWith anti-cumulo default', async () => {
     const { client, calls } = createMockClient(() => ({
       data: {
         discountAutomaticBxgyCreate: {
@@ -257,8 +257,8 @@ describe('ShopifyDiscountService — Intervento 3: BXGY ("Compra X Ottieni Y" & 
     const bxgyInput = calls[0].variables.automaticBxgyDiscount;
 
     assert.deepEqual(bxgyInput.combinesWith, {
-      productDiscounts: true,
-      orderDiscounts: true,
+      productDiscounts: false,
+      orderDiscounts: false,
       shippingDiscounts: true,
     });
     assert.deepEqual(bxgyInput.customerBuys, {
@@ -314,8 +314,8 @@ describe('ShopifyDiscountService — Intervento 3: BXGY ("Compra X Ottieni Y" & 
     });
     assert.equal(bxgyInput.usesPerOrderLimit, '3');
     assert.deepEqual(bxgyInput.combinesWith, {
-      productDiscounts: true,
-      orderDiscounts: true,
+      productDiscounts: false,
+      orderDiscounts: false,
       shippingDiscounts: false,
     });
   });
@@ -351,7 +351,7 @@ describe('ShopifyDiscountService — Intervento 3: BXGY ("Compra X Ottieni Y" & 
 });
 
 describe('ShopifyDiscountService — Mutation Update & alignActiveDiscountsCombinesWith()', () => {
-  it('updateAutomaticBasicDiscount, updateAutomaticBxgyDiscount e updateCodeBasicDiscount inviano combinesWith: true di default e gestiscono update parziali/completi', async () => {
+  it('updateAutomaticBasicDiscount, updateAutomaticBxgyDiscount e updateCodeBasicDiscount inviano combinesWith anti-cumulo di default e gestiscono update parziali/completi', async () => {
     const { client, calls } = createMockClient((_, idx) => {
       if (idx === 0) {
         return {
@@ -391,8 +391,8 @@ describe('ShopifyDiscountService — Mutation Update & alignActiveDiscountsCombi
       id: 'gid://shopify/DiscountAutomaticNode/1',
       automaticBasicDiscount: {
         combinesWith: {
-          productDiscounts: true,
-          orderDiscounts: true,
+          productDiscounts: false,
+          orderDiscounts: false,
           shippingDiscounts: true,
         },
       },
@@ -415,8 +415,8 @@ describe('ShopifyDiscountService — Mutation Update & alignActiveDiscountsCombi
     assert.equal(bxgyUpd.endsAt, null);
     assert.equal(bxgyUpd.usesPerOrderLimit, '2');
     assert.deepEqual(bxgyUpd.combinesWith, {
-      productDiscounts: true,
-      orderDiscounts: true,
+      productDiscounts: false,
+      orderDiscounts: false,
       shippingDiscounts: true,
     });
     assert.deepEqual(bxgyUpd.customerBuys, {
@@ -440,8 +440,8 @@ describe('ShopifyDiscountService — Mutation Update & alignActiveDiscountsCombi
       discountAmount: { amount: '25.00', appliesOnEachItem: true },
     });
     assert.deepEqual(codeUpd.combinesWith, {
-      productDiscounts: true,
-      orderDiscounts: true,
+      productDiscounts: false,
+      orderDiscounts: false,
       shippingDiscounts: true,
     });
   });
@@ -478,8 +478,8 @@ describe('ShopifyDiscountService — Mutation Update & alignActiveDiscountsCombi
                         title: 'Daily [ID:11]',
                         status: 'ACTIVE',
                         combinesWith: {
-                          productDiscounts: true,
-                          orderDiscounts: true,
+                          productDiscounts: false,
+                          orderDiscounts: false,
                           shippingDiscounts: true,
                         },
                       },
@@ -722,12 +722,46 @@ describe('ShopifyDiscountService — Sicurezza Dry-Run (ENABLE_GLOBAL_WRITES=fal
     const winbackCreateCall = calls.find((c) => c.query.includes('discountCodeBasicCreate'));
     assert.ok(winbackCreateCall);
     assert.deepEqual(winbackCreateCall.variables.basicCodeDiscount.combinesWith, {
-      productDiscounts: true,
-      orderDiscounts: true,
+      productDiscounts: false,
+      orderDiscounts: false,
       shippingDiscounts: true,
     });
 
     const deletedCount = await svc.deleteDiscountsLinkedToMetaobject('gid://shopify/Metaobject/42');
     assert.equal(deletedCount, 1);
+  });
+
+  it('createCodeBasicDiscount supporta minimumSubtotal (es. BENVENUTO10 EUR 60.00) e appliesOncePerCustomer', async () => {
+    const { client, calls } = createMockClient(() => ({
+      data: {
+        discountCodeBasicCreate: {
+          codeDiscountNode: { id: 'gid://shopify/DiscountCodeNode/777' },
+          userErrors: [],
+        },
+      },
+    }));
+
+    const svc = new ShopifyDiscountService(client, () => true);
+    const id = await svc.createCodeBasicDiscount({
+      title: 'Benvenuto 10%',
+      metaobjectId: 'gid://shopify/Metaobject/777',
+      code: 'BENVENUTO10',
+      percentage: 0.1,
+      startsAt: '2026-12-10T00:00:00Z',
+      appliesOncePerCustomer: true,
+      minimumSubtotal: 60,
+    });
+
+    assert.equal(id, 'gid://shopify/DiscountCodeNode/777');
+    const input = calls[0].variables.basicCodeDiscount;
+    assert.equal(input.appliesOncePerCustomer, true);
+    assert.deepEqual(input.minimumRequirement, {
+      subtotal: { greaterThanOrEqualToSubtotal: '60.00' },
+    });
+    assert.deepEqual(input.combinesWith, {
+      productDiscounts: false,
+      orderDiscounts: false,
+      shippingDiscounts: true,
+    });
   });
 });

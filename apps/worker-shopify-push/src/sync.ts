@@ -20,6 +20,7 @@ import {
   type Lookups,
   type LoadLookupsOptions,
 } from './lookups.js';
+import { BOX_DISCOUNT_METAFIELD_VALUE, isBoxDiscountEligible } from './promo/boxDiscountSync.js';
 
 const DEFAULT_SHOPIFY_LOCATION_PR = 'gid://shopify/Location/117697904904';
 const DEFAULT_SHOPIFY_LOCATION_EK = 'gid://shopify/Location/119021371656';
@@ -1262,6 +1263,7 @@ export class ProductSyncService {
       { key: 'codice_zucchetti', name: 'Codice Zucchetti' },
       { key: 'unita_misura', name: 'Unità di Misura' },
       { key: 'listino', name: 'Listino' },
+      { key: 'sconto_box', name: 'Sconto Scatola' },
       { key: 'scheda_tecnica', name: 'Scheda Tecnica', type: 'multi_line_text_field' },
     ];
 
@@ -1622,6 +1624,9 @@ export class ProductSyncService {
     if (product.originalName) addMetafield('custom', 'nome_breve', product.originalName);
     if (product.technicalDesc) {
       addMetafield('custom', 'scheda_tecnica', product.technicalDesc, 'multi_line_text_field');
+    }
+    if (isBoxDiscountEligible(product, { lookups: ctx.lookups, isBlacklisted, hasPhoto })) {
+      addMetafield('custom', 'sconto_box', BOX_DISCOUNT_METAFIELD_VALUE);
     }
 
     for (const [normalizedKey, value] of Object.entries(techData)) {

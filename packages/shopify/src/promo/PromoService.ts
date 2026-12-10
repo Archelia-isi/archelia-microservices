@@ -263,8 +263,8 @@ function extractDateOnlyRome(date: Date): string {
  * Funzioni GraphQL e Orchestrazione Promozioni per `@archelia/shopify`:
  * - Campagne Multi-Giorno senza coupon -> `VariantPromoPriceService` (`compare_at_price`, zero `DiscountAutomaticBasic`)
  * - Campagne con coupon (`codice_sconto`) -> `DiscountCodeBasic` (zero scritture su `compareAtPrice`)
- * - Offerte Lampo Orarie (`archelia_orario`) / Pool Giornaliero (`archelia_giornaliero`) / `flash_deal` -> `DiscountAutomaticBasic` (`combinesWith: all true`)
- * - `BXGY` (`bxgy` / `3x2` / `buy_x_get_y`) -> `DiscountAutomaticBxgy` (`percentage: 1.0` default omaggio Vault Premi, `combinesWith: all true`)
+ * - Offerte Lampo Orarie (`archelia_orario`) / Pool Giornaliero (`archelia_giornaliero`) / `flash_deal` -> `DiscountAutomaticBasic` (`combinesWith: { productDiscounts: false, orderDiscounts: false, shippingDiscounts: true }`)
+ * - `BXGY` (`bxgy` / `3x2` / `buy_x_get_y`) -> `DiscountAutomaticBxgy` (`percentage: 1.0` default omaggio Vault Premi, `combinesWith: { productDiscounts: false, orderDiscounts: false, shippingDiscounts: true }`)
  * - Registro persistente `ShopifyPromotionRegistry` + `updatePromo` / `deletePromo` / `deleteExpiredPromos`.
  */
 export class ShopifyPromoService {
@@ -1185,7 +1185,7 @@ export class ShopifyPromoService {
           nonCombinable,
         });
       } else if (canonicalType === 'flash_deal' || canonicalType === 'bundle') {
-        // Flash deal / bundle brevi -> DiscountAutomaticBasic (combinesWith: all true), senza toccare compareAtPrice
+        // Flash deal / bundle brevi -> DiscountAutomaticBasic (default anti-cumulo: productDiscounts=false, orderDiscounts=false, shippingDiscounts=true), senza toccare compareAtPrice
         const resolvedCw = this.discounts.resolveCombinesWith({ nonCombinable });
         combinesWithJson = resolvedCw as unknown as Prisma.InputJsonValue;
 
@@ -1475,7 +1475,9 @@ export class ShopifyPromoService {
         ? workingPayload.non_cumulabile === true
         : existingRegistry?.combinesWith &&
             typeof existingRegistry.combinesWith === 'object' &&
-            (existingRegistry.combinesWith as any).productDiscounts === false
+            (existingRegistry.combinesWith as any).productDiscounts === false &&
+            (existingRegistry.combinesWith as any).orderDiscounts === false &&
+            (existingRegistry.combinesWith as any).shippingDiscounts === false
           ? true
           : false;
 
