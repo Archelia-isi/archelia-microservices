@@ -22,7 +22,20 @@ describe('text sanitization for Shopify & Google Merchant', () => {
     assert.ok(!result.endsWith(' '), 'Should not end with trailing space');
     assert.equal(
       result,
-      'ELMARK Centralino da Incasso IP40 36 Moduli DIN con Sportello Fume Trasparente Completo di Morsettiere Neutro e Terra per Impianti Civili e'
+      'ELMARK Centralino da Incasso IP40 36 Moduli DIN con Sportello Fume Trasparente Completo di Morsettiere Neutro e Terra per Impianti Civili'
+    );
+  });
+
+  it('strips dangling Italian conjunctions and prepositions after word-boundary truncation', () => {
+    const titleWithPrep =
+      'ELMARK Proiettore LED da Esterno 100W IP65 Luce Fredda 6000K Corpo in Alluminio Pressofuso ad Alta Dissipazione per Illuminazione Industriale e Commerciale';
+    assert.equal(
+      sanitizeProductTitle(titleWithPrep, 145),
+      'ELMARK Proiettore LED da Esterno 100W IP65 Luce Fredda 6000K Corpo in Alluminio Pressofuso ad Alta Dissipazione per Illuminazione Industriale'
+    );
+    assert.equal(
+      sanitizeProductTitle('Interruttore Automatico Magnetotermico Differenziale da Quadro Elettrico con Fusibile', 78),
+      'Interruttore Automatico Magnetotermico Differenziale da Quadro Elettrico'
     );
   });
 });

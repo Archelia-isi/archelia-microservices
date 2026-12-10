@@ -258,7 +258,7 @@ export class ProductSyncService {
     };
   }
 
-  async syncProducts(): Promise<SyncResult> {
+  async syncProducts(options?: { skus?: string[] }): Promise<SyncResult> {
     const result: SyncResult = {
       total: 0,
       created: 0,
@@ -269,7 +269,15 @@ export class ProductSyncService {
     };
 
     try {
-      log.info('📦 Inizio sync prodotti Database -> Shopify', { module: 'worker-shopify-push' });
+      const targetedSkus = Array.isArray(options?.skus)
+        ? Array.from(new Set(options.skus.map(s => String(s || '').trim()).filter(Boolean)))
+        : [];
+      log.info(
+        targetedSkus.length > 0
+          ? `📦 Inizio sync mirata (${targetedSkus.length} SKU) Database -> Shopify`
+          : '📦 Inizio sync prodotti Database -> Shopify',
+        { module: 'worker-shopify-push' }
+      );
 
       if (!this.deps.isWritesEnabled()) {
         log.warn('⚠️ ENABLE_GLOBAL_WRITES è false. Bypass sync Shopify (Tutto) per sicurezza.', { module: 'worker-shopify-push' });
@@ -282,8 +290,10 @@ export class ProductSyncService {
       await this.ensureLocationIds();
       await this.ensurePublicationIds();
 
+      const productWhere = targetedSkus.length > 0 ? { sku: { in: targetedSkus } } : { publishedOnWeb: true };
+
       const [products, blacklistRule, collections, mappings, elmarkHtmlRows] = await Promise.all([
-        this.deps.prisma.product.findMany({ where: { publishedOnWeb: true } }),
+        this.deps.prisma.product.findMany({ where: productWhere }),
         this.deps.prisma.shopifyBlacklistRule.findUnique({ where: { id: 'singleton' } }),
         this.deps.prisma.shopifyCollection.findMany({
           where: { shopifyId: { not: null }, toDelete: false },
@@ -1558,16 +1568,13 @@ export class ProductSyncService {
       return { sku, action: 'skipped' };
     }
 
-    const existingStatusUpper = String(existingProductData?.status || product.shopifyStatus || '').toUpperCase();
     let targetStatus: 'ACTIVE' | 'DRAFT';
-    if (isBlacklisted) {
+    if (isBlacklisted || !hasPhoto) {
+      // Guardia definitiva media: nessun prodotto senza almeno 1 immagine valida (o in blacklist) può restare ACTIVE, nemmeno a stock 0
       targetStatus = 'DRAFT';
-    } else if (hasPhoto) {
-      // SEO: un articolo già esistente su Shopify con foto resta ACTIVE (Esaurito) anche a stock 0
-      targetStatus = 'ACTIVE';
     } else {
-      // Se era già ACTIVE senza foto (es. backlog storico pre-Fase 2), evita 404 improvvisi
-      targetStatus = existingStatusUpper === 'ACTIVE' ? 'ACTIVE' : 'DRAFT';
+      // SEO: un articolo non in blacklist con almeno 1 foto valida è/resta ACTIVE (Esaurito se stock 0)
+      targetStatus = 'ACTIVE';
     }
     const title = sanitizeProductTitle(product.title || product.originalName || sku, 150) || sku;
     const seoTitle = sanitizeProductTitle(product.title || product.originalName || title, 150) || title;

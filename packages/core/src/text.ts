@@ -89,7 +89,10 @@ export function truncateAtWordBoundary(text: string, maxLength: number): string 
   const sliced = text.slice(0, maxLength);
   const lastSpace = sliced.lastIndexOf(' ');
   const candidate = lastSpace >= Math.floor(maxLength * 0.5) ? sliced.slice(0, lastSpace) : sliced;
-  return candidate.replace(/[\s\-|:–—,;]+$/g, '').trim();
+  return candidate
+    .replace(/[\s\-|:–—,;]+$/g, '')
+    .replace(/[\s,;|:\-]+(\b(e|ed|o|per|da|di|in|con|su|a|tra|fra|del|della|dei|degli))?$/i, '')
+    .trim();
 }
 
 /**
