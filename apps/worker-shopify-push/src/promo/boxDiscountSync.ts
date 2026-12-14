@@ -212,3 +212,51 @@ export async function syncKitQuantityDiscounts(options?: {
 
   return { dryRun: false, tiers };
 }
+
+/**
+ * Specifiche Master Catalogo (Piano Operativo Definitivo 14/12/2026):
+ * - 4 regole Kit a quantità fino a 100€ + 2 soglie valore sulle 368 Lampadine ibride.
+ * - Tutte con `combinesWith` anti-cumulo (`productDiscounts: false, orderDiscounts: false, shippingDiscounts: true`).
+ */
+export interface MasterKitDiscountSpec {
+  key: string;
+  title: string;
+  percentage: number;
+  minQuantity?: number;
+  minSubtotalEur?: string;
+}
+
+export const MASTER_KIT_DISCOUNT_SPECS: readonly MasterKitDiscountSpec[] = [
+  { key: 'KIT_MAPAM_MIX_5', title: 'Kit Mix&Match Reparto / Mapam (5+ pz -6%)', minQuantity: 5, percentage: 0.06 },
+  { key: 'KIT_MAPAM_MIX_10', title: 'Kit Mix&Match Reparto / Mapam (10+ pz -12%)', minQuantity: 10, percentage: 0.12 },
+  { key: 'KIT_MAPAM_MIX_15', title: 'Kit Mix&Match Reparto / Mapam (15+ pz -18%)', minQuantity: 15, percentage: 0.18 },
+  { key: 'KIT_LAMPADINE_20', title: 'Kit Lampadine Ibride (>=20€ -8%)', minSubtotalEur: '20.00', percentage: 0.08 },
+  { key: 'KIT_LAMPADINE_40', title: 'Kit Lampadine Ibride (>=40€ -15%)', minSubtotalEur: '40.00', percentage: 0.15 },
+  { key: 'KIT_BOX_10_20_2', title: 'Kit Box & Singoli 10-20€ (2+ pz -8%)', minQuantity: 2, percentage: 0.08 },
+  { key: 'KIT_BOX_10_20_4', title: 'Kit Box & Singoli 10-20€ (4+ pz -15%)', minQuantity: 4, percentage: 0.15 },
+  { key: 'KIT_MEDI_20_40_2', title: 'Kit Prodotti Medi 20-40€ (2+ pz -6%)', minQuantity: 2, percentage: 0.06 },
+  { key: 'KIT_MEDI_20_40_4', title: 'Kit Prodotti Medi 20-40€ (4+ pz -12%)', minQuantity: 4, percentage: 0.12 },
+  { key: 'KIT_TECNICO_40_100_2', title: 'Kit Tecnico / Arredo 40-100€ (2+ pz -5%)', minQuantity: 2, percentage: 0.05 },
+  { key: 'KIT_TECNICO_40_100_4', title: 'Kit Tecnico / Arredo 40-100€ (4+ pz -10%)', minQuantity: 4, percentage: 0.10 },
+];
+
+export function buildMasterDiscountBasicInput(
+  spec: MasterKitDiscountSpec,
+  collectionId: string,
+  startsAtIso: string = new Date().toISOString()
+) {
+  const minimumRequirement = spec.minSubtotalEur
+    ? { subtotal: { greaterThanOrEqualToSubtotal: spec.minSubtotalEur } }
+    : { quantity: { greaterThanOrEqualToQuantity: String(spec.minQuantity ?? 2) } };
+
+  return {
+    title: spec.title,
+    startsAt: startsAtIso,
+    combinesWith: { ...KIT_COMBINES_WITH },
+    minimumRequirement,
+    customerGets: {
+      value: { percentage: spec.percentage },
+      items: { collections: { add: [collectionId] } },
+    },
+  };
+}

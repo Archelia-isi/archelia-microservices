@@ -420,3 +420,50 @@ async function syncOrderToZucchettiLocked(
     throw err;
   }
 }
+
+/**
+ * Codici sede GLS per smistamento righe ordine in base a `custom.listino` (Task S4 Piano Operativo):
+ * - `ARC`: magazzino Benevento -> GLS `010571`
+ * - `VAELK`: magazzino Trieste EL -> GLS `413677`
+ */
+export const GLS_CARRIER_CODE_BY_WAREHOUSE = {
+  ARC: '010571',
+  VAELK: '413677',
+} as const;
+
+export interface WarehouseSplitBucket<TLine = any> {
+  warehouse: 'ARC' | 'VAELK';
+  glsCode: string;
+  lines: TLine[];
+}
+
+export function splitOrderLinesByWarehouse<TLine extends { sku?: string | null; priceList?: string | null }>(
+  lineItems: readonly TLine[],
+  skuToPriceList?: ReadonlyMap<string, string | null | undefined>
+): {
+  arc: WarehouseSplitBucket<TLine>;
+  vaelk: WarehouseSplitBucket<TLine>;
+  isMixedOrder: boolean;
+} {
+  const arcLines: TLine[] = [];
+  const vaelkLines: TLine[] = [];
+
+  for (const item of lineItems) {
+    const skuKey = String(item.sku || '').trim().toUpperCase();
+    const rawList = (item.priceList ?? (skuKey ? skuToPriceList?.get(skuKey) : undefined) ?? 'ARC')
+      .toString()
+      .trim()
+      .toUpperCase();
+    if (rawList === 'VAELK') {
+      vaelkLines.push(item);
+    } else {
+      arcLines.push(item);
+    }
+  }
+
+  return {
+    arc: { warehouse: 'ARC', glsCode: GLS_CARRIER_CODE_BY_WAREHOUSE.ARC, lines: arcLines },
+    vaelk: { warehouse: 'VAELK', glsCode: GLS_CARRIER_CODE_BY_WAREHOUSE.VAELK, lines: vaelkLines },
+    isMixedOrder: arcLines.length > 0 && vaelkLines.length > 0,
+  };
+}

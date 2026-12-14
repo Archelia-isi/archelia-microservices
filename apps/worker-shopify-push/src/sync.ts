@@ -20,6 +20,14 @@ import {
   type Lookups,
   type LoadLookupsOptions,
 } from './lookups.js';
+import {
+  applyMasterTitlePrefix,
+  buildShopifyWeightMeasurement,
+  calculateTaxableWeightKg,
+  isExcludedNonItCivilSeries,
+  loadMasterCatalogDirectives,
+  type MasterCatalogDirective,
+} from './catalog/masterCatalogPolicy.js';
 
 const DEFAULT_SHOPIFY_LOCATION_PR = 'gid://shopify/Location/117697904904';
 const DEFAULT_SHOPIFY_LOCATION_EK = 'gid://shopify/Location/119021371656';
@@ -55,6 +63,7 @@ export interface ProductSyncDeps {
   computeMediaHash: (urls: string[], altText: string) => string;
   isRawUrlAlt: (altText: string | null | undefined) => boolean;
   sanitizeGtin: (raw?: string | null) => string | null;
+  masterDirectives?: Map<string, MasterCatalogDirective>;
 }
 
 interface ShopifyVariantNodeInfo {
@@ -1263,6 +1272,8 @@ export class ProductSyncService {
       { key: 'unita_misura', name: 'Unità di Misura' },
       { key: 'listino', name: 'Listino' },
       { key: 'sconto_box', name: 'Sconto Scatola' },
+      { key: 'min_qty_kit', name: 'Quantità Minima Kit Base', type: 'number_integer' },
+      { key: 'collo_lungo', name: 'Collo Lungo >120cm' },
       { key: 'scheda_tecnica', name: 'Scheda Tecnica', type: 'multi_line_text_field' },
     ];
 
@@ -1545,15 +1556,18 @@ export class ProductSyncService {
     const { data: techData } = parseTechnicalDesc(product.technicalDesc);
     const tags = generateTags(product, ctx.lookups, techData);
 
-    // 3. Validazione requisiti pubblicazione Shopify (Foto + Stock + Blacklist)
+    const directive = (this.deps.masterDirectives ?? loadMasterCatalogDirectives()).get(sku.toUpperCase());
+    const isExcludedSerieCivile = isExcludedNonItCivilSeries(directive);
+
+    // 3. Validazione requisiti pubblicazione Shopify (Foto + Stock + Blacklist + Esclusione Serie Civile No-IT)
     const expectedOrderUrls = extractOrderedImageUrls(product);
     const hasPhoto = expectedOrderUrls.length > 0;
     const stockPr = Number(product.stock ?? 0);
     const stockEk = Number(product.stockEk ?? 0);
-    const totalStock = stockPr + stockEk;
+    const totalStock = directive ? Number(directive.stockVendibileShopify ?? stockPr + stockEk) : stockPr + stockEk;
     const hasStock = totalStock > 0;
     const isBlacklisted = isProductBlacklisted(product, ctx.lookups, ctx.blacklistCtx);
-    const isValidForShopify = hasPhoto && hasStock && !isBlacklisted;
+    const isValidForShopify = hasPhoto && hasStock && !isBlacklisted && !isExcludedSerieCivile;
 
     const existingProductData = skuToShopifyId.get(sku) ?? skuToShopifyId.get(sku.toUpperCase());
     const existingMapping = ctx.mappingBySku.get(sku) ?? ctx.mappingBySku.get(sku.toUpperCase());
@@ -1570,15 +1584,19 @@ export class ProductSyncService {
     }
 
     let targetStatus: 'ACTIVE' | 'DRAFT';
-    if (isBlacklisted || !hasPhoto) {
-      // Guardia definitiva media: nessun prodotto senza almeno 1 immagine valida (o in blacklist) può restare ACTIVE, nemmeno a stock 0
+    if (isBlacklisted || !hasPhoto || isExcludedSerieCivile) {
+      // Guardia definitiva media + esclusione Serie Civile ELMARK non-IT (resta attiva solo MAPAM)
       targetStatus = 'DRAFT';
     } else {
       // SEO: un articolo non in blacklist con almeno 1 foto valida è/resta ACTIVE (Esaurito se stock 0)
       targetStatus = 'ACTIVE';
     }
-    const title = sanitizeProductTitle(product.title || product.originalName || sku, 150) || sku;
-    const seoTitle = sanitizeProductTitle(product.title || product.originalName || title, 150) || title;
+    const baseTitle = sanitizeProductTitle(product.title || product.originalName || sku, 150) || sku;
+    const title = sanitizeProductTitle(
+      applyMasterTitlePrefix(baseTitle, directive?.prefissoTitoloShopify),
+      150
+    ) || baseTitle;
+    const seoTitle = title;
 
     // 4. Descrizione HTML completa da ElmarkProcessedProduct.commercialDescHtml (se presente) + bilanciatore LIFO
     const elmarkFullHtml = this.resolveElmarkCommercialHtml(sku, ctx.elmarkHtmlMap);
@@ -1624,6 +1642,15 @@ export class ProductSyncService {
     if (product.technicalDesc) {
       addMetafield('custom', 'scheda_tecnica', product.technicalDesc, 'multi_line_text_field');
     }
+    if (directive && directive.minQtyKitBaseMetafield > 1) {
+      addMetafield('custom', 'min_qty_kit', String(directive.minQtyKitBaseMetafield), 'number_integer');
+    }
+    if (directive?.multipackGoogleMerchant && directive.multipackGoogleMerchant > 1) {
+      addMetafield('mm-google-shopping', 'multipack', String(directive.multipackGoogleMerchant), 'number_integer');
+    }
+    if (directive?.colloLungoOver120cm) {
+      addMetafield('custom', 'collo_lungo', 'SI');
+    }
 
     for (const [normalizedKey, value] of Object.entries(techData)) {
       addMetafield('custom', normalizedKey, value, 'single_line_text_field');
@@ -1649,6 +1676,10 @@ export class ProductSyncService {
       }
     }
 
+    const taxableWeightKg = calculateTaxableWeightKg(product, directive);
+    const weightMeasurement = buildShopifyWeightMeasurement(taxableWeightKg);
+    const singleCheckoutLocationId = (process.env.SINGLE_CHECKOUT_LOCATION_ID || '').trim();
+
     // 8. Costruzione ProductSetInput (GraphQL 2026-01)
     const productSetInput: any = {
       title,
@@ -1672,17 +1703,20 @@ export class ProductSyncService {
           inventoryItem: {
             sku,
             tracked: true,
+            ...(weightMeasurement ? { measurement: weightMeasurement } : {}),
           },
-          ...(!product.isFlashPromoLock && (this.locationPr || this.locationEk)
+          ...(!product.isFlashPromoLock && (singleCheckoutLocationId || this.locationPr || this.locationEk)
             ? {
-                inventoryQuantities: [
-                  ...(this.locationPr && stockPr >= 0
-                    ? [{ locationId: this.locationPr, name: 'available', quantity: stockPr }]
-                    : []),
-                  ...(this.locationEk && stockEk >= 0
-                    ? [{ locationId: this.locationEk, name: 'available', quantity: stockEk }]
-                    : []),
-                ],
+                inventoryQuantities: singleCheckoutLocationId
+                  ? [{ locationId: singleCheckoutLocationId, name: 'available', quantity: Math.max(0, totalStock) }]
+                  : [
+                      ...(this.locationPr && stockPr >= 0
+                        ? [{ locationId: this.locationPr, name: 'available', quantity: stockPr }]
+                        : []),
+                      ...(this.locationEk && stockEk >= 0
+                        ? [{ locationId: this.locationEk, name: 'available', quantity: stockEk }]
+                        : []),
+                    ],
               }
             : {}),
         },

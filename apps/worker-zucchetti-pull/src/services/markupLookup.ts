@@ -497,3 +497,70 @@ export function resolveSyncedArticlePrices(
     isRetailLocked,
   };
 }
+
+/**
+ * Parametro di salvaguardia per singolo brand (Task S2 Piano Operativo 14/12/2026):
+ * permette di alzare in 1 minuto il moltiplicatore minimo di un marchio se richiesto dal produttore.
+ */
+export const MIN_MULTIPLIER_BY_BRAND: Record<string, number> = {};
+
+export interface PianoOperativoPriceResult {
+  listPrice: number;
+  multiplier: number;
+  maxKitDiscountPct: number;
+  minNetProfitPct: number;
+}
+
+/**
+ * Calcola il prezzo di listino IVA inclusa con pavimento rigoroso >= +15,00% netto
+ * dopo IVA 22%, PayPal 2,8% sull'incasso scontato e massimo sconto Kit previsto dalla fascia.
+ */
+export function computePianoOperativoListPrice(params: {
+  effectiveCostEur: number;
+  brandCode?: string | null;
+  isSingoloMixReparto?: boolean;
+}): PianoOperativoPriceResult {
+  const cost = Number(params.effectiveCostEur || 0);
+  if (!Number.isFinite(cost) || cost <= 0) {
+    return { listPrice: 0, multiplier: 0, maxKitDiscountPct: 0, minNetProfitPct: 0 };
+  }
+
+  const brandKey = String(params.brandCode || '').trim().toUpperCase();
+  const isMapamOrMix = brandKey === 'MM' || brandKey === 'MAPAM' || Boolean(params.isSingoloMixReparto);
+
+  let baseMult = 1.62;
+  let maxDiscount = 0.10;
+  if (isMapamOrMix) {
+    baseMult = 1.77;
+    maxDiscount = 0.18;
+  } else if (Math.round(cost * 1.65 * 100) / 100 <= 20.0) {
+    baseMult = 1.71;
+    maxDiscount = 0.15;
+  } else if (Math.round(cost * 1.65 * 100) / 100 <= 40.0) {
+    baseMult = 1.65;
+    maxDiscount = 0.12;
+  }
+
+  const brandOverride = brandKey ? Number(MIN_MULTIPLIER_BY_BRAND[brandKey] || 0) : 0;
+  const multiplier = Math.max(baseMult, brandOverride);
+
+  // Micro-ceil centesimale per garantire utile netto post-sconto >= +15,00% senza scarti di arrotondamento
+  let listPrice = Math.ceil(cost * multiplier * 100) / 100;
+  const computeNetPct = (p: number) => {
+    const disc = Math.round(p * (1 - maxDiscount) * 100) / 100;
+    const paypal = Math.round(disc * 0.028 * 100) / 100;
+    const net = disc / 1.22 - cost - paypal;
+    return (net / cost) * 100;
+  };
+
+  while (computeNetPct(listPrice) < 15.0) {
+    listPrice = Math.round((listPrice + 0.01) * 100) / 100;
+  }
+
+  return {
+    listPrice,
+    multiplier,
+    maxKitDiscountPct: Math.round(maxDiscount * 100),
+    minNetProfitPct: Math.round(computeNetPct(listPrice) * 100) / 100,
+  };
+}
