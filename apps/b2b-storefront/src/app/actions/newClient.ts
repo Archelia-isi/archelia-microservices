@@ -4,15 +4,13 @@ import { verifySession } from '@/lib/session';
 import { prisma } from '@archelia/b2b-database';
 import { revalidatePath } from 'next/cache';
 import * as bcrypt from 'bcryptjs';
-import { Agent } from 'undici';
+import { zucchettiFetch } from '@/lib/zucchettiHttp';
 import {
   formatFidoPaymentType,
   computeOrderInstallments,
   buildGroupedDueDateSchedule,
   type GroupedDueDateItem,
 } from '@/lib/fidoSchedule';
-
-const zucchettiDispatcher = new Agent({ connect: { rejectUnauthorized: false } });
 
 export interface CommercialCategoryOption {
   code: string;
@@ -100,19 +98,8 @@ function getZucchettiBaseUrl(): string {
   return (process.env.ZUCCHETTI_BASE_URL || 'https://infinity.immobiliareizzo.com/ahrweb').replace(/\/$/, '');
 }
 
-async function zFetch(url: string, options: RequestInit = {}, timeoutMs = 4500): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const fetchOptions = {
-      ...options,
-      dispatcher: zucchettiDispatcher,
-      signal: options.signal || controller.signal,
-    } as unknown as RequestInit;
-    return await fetch(url, fetchOptions);
-  } finally {
-    clearTimeout(timer);
-  }
+async function zFetch(url: string, options: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+  return zucchettiFetch(url, options, timeoutMs);
 }
 
 let cachedZucchettiCategories: { data: CommercialCategoryOption[]; expiresAt: number } | null = null;

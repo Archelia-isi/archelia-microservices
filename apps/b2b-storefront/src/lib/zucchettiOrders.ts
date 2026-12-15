@@ -2,9 +2,7 @@ import { prisma } from '@archelia/b2b-database';
 import { getProductById } from '@archelia/typesense/dist/search.js';
 import { typesenseClient, PRODUCTS_COLLECTION_NAME } from '@archelia/typesense/dist/client.js';
 import { Pool } from 'pg';
-import { Agent } from 'undici';
-
-const zucchettiDispatcher = new Agent({ connect: { rejectUnauthorized: false } });
+import { zucchettiFetch } from '@/lib/zucchettiHttp';
 
 let mainDbPool: Pool | null = null;
 function getMainDbPool(): Pool | null {
@@ -21,18 +19,7 @@ function getZucchettiBaseUrl(): string {
 }
 
 async function zFetch(url: string, options: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const fetchOptions = {
-      ...options,
-      dispatcher: zucchettiDispatcher,
-      signal: options.signal || controller.signal,
-    } as unknown as RequestInit;
-    return await fetch(url, fetchOptions);
-  } finally {
-    clearTimeout(timer);
-  }
+  return zucchettiFetch(url, options, timeoutMs);
 }
 
 function escapeXml(unsafe: string): string {
