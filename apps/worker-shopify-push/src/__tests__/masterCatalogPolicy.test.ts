@@ -2,9 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyMasterTitlePrefix,
+  buildMasterTags,
   buildShopifyWeightMeasurement,
   calculateTaxableWeightKg,
   isExcludedNonItCivilSeries,
+  loadMasterCatalogDirectives,
   type MasterCatalogDirective,
 } from '../catalog/masterCatalogPolicy.js';
 import {
@@ -189,5 +191,26 @@ describe('Master Catalogo 10.888 SKU (Piano Operativo 14/12/2026)', () => {
     assert.deepEqual(input.minimumRequirement, { subtotal: { greaterThanOrEqualToSubtotal: '20.00' } });
     assert.equal(input.customerGets.value.percentage, 0.08);
     assert.deepEqual(input.combinesWith, { productDiscounts: false, orderDiscounts: false, shippingDiscounts: true });
+  });
+
+  it('loadMasterCatalogDirectives carica automaticamente tutti i 10.888 SKU con 0 pesi mancanti', () => {
+    const map = loadMasterCatalogDirectives();
+    assert.equal(map.size, 10888);
+    let draftCount = 0;
+    let lampCount = 0;
+    let over120Count = 0;
+    let zeroWeightCount = 0;
+    for (const d of map.values()) {
+      if (d.statoOperativoFinale === 'DRAFT_ESCLUSO_SERIE_CIVILE_NO_IT') draftCount++;
+      if (d.statoOperativoFinale === 'ACTIVE_LAMPADINA_KIT_BASE_PIU_SINGOLA') lampCount++;
+      if (d.colloLungoOver120cm) over120Count++;
+      if (!(d.pesoTassabileVarianteKg > 0)) zeroWeightCount++;
+    }
+    assert.equal(draftCount, 667);
+    assert.equal(lampCount, 368);
+    assert.equal(over120Count, 288);
+    assert.equal(zeroWeightCount, 0);
+    const sample = map.get('CA1.KOSH001')!;
+    assert.deepEqual(buildMasterTags(sample), ['master_fascia:1B_SINGOLO_SOTTO_10_MIX_REPARTO']);
   });
 });

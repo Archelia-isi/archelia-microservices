@@ -22,6 +22,7 @@ import {
 } from './lookups.js';
 import {
   applyMasterTitlePrefix,
+  buildMasterTags,
   buildShopifyWeightMeasurement,
   calculateTaxableWeightKg,
   isExcludedNonItCivilSeries,
@@ -1552,19 +1553,20 @@ export class ProductSyncService {
     const familyName = resolveLookupName(ctx.lookups.families, product.family);
     const categoryName = resolveLookupName(ctx.lookups.categories, product.category);
 
-    // 2. Parsing technicalDesc + generazione tag V1
+    // 2. Parsing technicalDesc + generazione tag V1 + tag fascia Master
     const { data: techData } = parseTechnicalDesc(product.technicalDesc);
-    const tags = generateTags(product, ctx.lookups, techData);
-
     const directive = (this.deps.masterDirectives ?? loadMasterCatalogDirectives()).get(sku.toUpperCase());
+    const tags = Array.from(new Set([...generateTags(product, ctx.lookups, techData), ...buildMasterTags(directive)]));
     const isExcludedSerieCivile = isExcludedNonItCivilSeries(directive);
 
     // 3. Validazione requisiti pubblicazione Shopify (Foto + Stock + Blacklist + Esclusione Serie Civile No-IT)
     const expectedOrderUrls = extractOrderedImageUrls(product);
     const hasPhoto = expectedOrderUrls.length > 0;
-    const stockPr = Number(product.stock ?? 0);
-    const stockEk = Number(product.stockEk ?? 0);
-    const totalStock = directive ? Number(directive.stockVendibileShopify ?? stockPr + stockEk) : stockPr + stockEk;
+    const rawStockPr = Number(product.stock ?? 0);
+    const rawStockEk = Number(product.stockEk ?? 0);
+    const totalStock = directive ? Number(directive.stockVendibileShopify ?? rawStockPr + rawStockEk) : rawStockPr + rawStockEk;
+    const stockPr = directive ? (rawStockEk > 0 && rawStockPr === 0 ? 0 : totalStock) : rawStockPr;
+    const stockEk = directive ? (rawStockEk > 0 && rawStockPr === 0 ? totalStock : 0) : rawStockEk;
     const hasStock = totalStock > 0;
     const isBlacklisted = isProductBlacklisted(product, ctx.lookups, ctx.blacklistCtx);
     const isValidForShopify = hasPhoto && hasStock && !isBlacklisted && !isExcludedSerieCivile;
@@ -1606,8 +1608,11 @@ export class ProductSyncService {
         : product.description || product.technicalDesc || '';
     const descriptionHtml = this.deps.sanitizeHtml(rawHtml);
 
-    // 5. Calcolo prezzo variante rispettando eventuale lock multi-giorno attivo (ShopifyVariantPromoLock) + barcode GS1 Modulo-10
-    const basePrice = Number(product.price || 0);
+    // 5. Calcolo prezzo variante rispettando Master Catalogo + eventuale lock multi-giorno attivo + barcode GS1 Modulo-10
+    const basePrice =
+      directive && Number(directive.nuovoPrezzoVarianteEur) > 0
+        ? Number(directive.nuovoPrezzoVarianteEur)
+        : Number(product.price || 0);
     const activeLock = ctx.activePromoLocks.get(sku) ?? ctx.activePromoLocks.get(sku.toUpperCase()) ?? null;
     const effectivePrice = this.deps.variantPromoService.computeEffectiveVariantPrice(basePrice, activeLock);
     const validBarcode = this.resolveProductBarcode(product, ctx.elmarkBarcodeMap);

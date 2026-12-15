@@ -17,6 +17,7 @@ export type MasterOperationalStatus =
 export interface MasterCatalogDirective {
   sku: string;
   statoOperativoFinale: MasterOperationalStatus | string;
+  fasciaCatalogoFinale?: string;
   nUnitaVarianteShopify: number;
   minQtyKitBaseMetafield: number;
   prefissoTitoloShopify: string;
@@ -27,25 +28,51 @@ export interface MasterCatalogDirective {
   colloLungoOver120cm: boolean;
 }
 
+let cachedDefaultMap: Map<string, MasterCatalogDirective> | null = null;
+
+function resolveDefaultMasterJsonPath(): string | undefined {
+  const baseDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
+  const candidates = [
+    path.resolve(baseDir, '../../data/master_catalog_10888.json'),
+    path.resolve(baseDir, '../../../data/master_catalog_10888.json'),
+    path.resolve(process.cwd(), 'apps/worker-shopify-push/data/master_catalog_10888.json'),
+    path.resolve(process.cwd(), 'data/master_catalog_10888.json'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 /**
- * Carica opzionalmente le direttive validate dal Master Catalogo (CSV 10.888 SKU)
- * da `MASTER_CATALOG_JSON_PATH` se configurato ed esistente.
+ * Carica le direttive validate dal Master Catalogo (CSV 10.888 SKU)
+ * da `MASTER_CATALOG_JSON_PATH` o automaticamente da `data/master_catalog_10888.json` (con cache).
  */
 export function loadMasterCatalogDirectives(
   filePath: string | undefined = process.env.MASTER_CATALOG_JSON_PATH
 ): Map<string, MasterCatalogDirective> {
+  if (!filePath && cachedDefaultMap) return cachedDefaultMap;
+  const target = filePath ? path.resolve(filePath) : resolveDefaultMasterJsonPath();
   const map = new Map<string, MasterCatalogDirective>();
-  if (!filePath) return map;
-  const resolved = path.resolve(filePath);
-  if (!fs.existsSync(resolved)) return map;
-  const raw = JSON.parse(fs.readFileSync(resolved, 'utf8')) as MasterCatalogDirective[];
+  if (!target || !fs.existsSync(target)) return map;
+  const raw = JSON.parse(fs.readFileSync(target, 'utf8')) as MasterCatalogDirective[];
   if (!Array.isArray(raw)) return map;
   for (const item of raw) {
     if (item && item.sku) {
       map.set(item.sku.trim().toUpperCase(), item);
     }
   }
+  if (!filePath) cachedDefaultMap = map;
   return map;
+}
+
+export function buildMasterTags(directive?: MasterCatalogDirective | null): string[] {
+  if (!directive) return [];
+  const tags: string[] = [];
+  if (directive.fasciaCatalogoFinale) {
+    tags.push(`master_fascia:${directive.fasciaCatalogoFinale}`);
+  }
+  if (directive.colloLungoOver120cm) {
+    tags.push('collo_lungo_over120cm');
+  }
+  return tags;
 }
 
 /**
