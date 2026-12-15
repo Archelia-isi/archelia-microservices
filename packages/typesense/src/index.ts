@@ -6,6 +6,7 @@ import {
   B2B_DISABLED_SKUS_TYPESENSE_LIST,
   isB2bDisabledSku,
 } from './b2bExclusions.js';
+import { resolveRetailMasterFields } from './masterCatalog.js';
 
 export * from './client.js';
 export * from './search.js';
@@ -203,13 +204,24 @@ export async function syncProductToTypesense(product: any, promoData?: Typesense
     }
 
     const b2bDisabled = isB2bDisabledSku(product.sku) || isB2bDisabledSku(product.id);
-    const publishedOnWeb = Boolean(product.publishedOnWeb && product.shopifyId && product.shopifyStatus === 'ACTIVE');
+    const defaultPublishedOnWeb = Boolean(product.publishedOnWeb && product.shopifyId && product.shopifyStatus === 'ACTIVE');
     const publishedOnB2b = b2bDisabled ? false : Boolean(product.publishedOnB2b);
 
     if (b2bDisabled) {
       await deleteProductFromTypesense(String(product.id));
       return;
     }
+
+    const baseTitle = product.title || product.originalName || '';
+    const retailMaster = resolveRetailMasterFields({
+      sku: product.sku || '',
+      baseTitle,
+      basePrice: product.price || 0,
+      stockMain: product.stock || 0,
+      stockEk: product.stockEk || 0,
+      defaultPublishedOnWeb,
+    });
+    const publishedOnWeb = retailMaster.publishedOnWeb;
 
     const validBarcode = sanitizeValidGtin(product.barcode);
 
@@ -218,9 +230,9 @@ export async function syncProductToTypesense(product: any, promoData?: Typesense
       sku: product.sku || '',
       barcode: validBarcode || '',
       natural_sku: naturalSku,
-      handle: product.shopifyHandle || ((product.title || product.originalName) ? (product.title || product.originalName).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') : ''),
-      title: product.title || product.originalName || '',
-      original_name: product.originalName || '',
+      handle: product.shopifyHandle || (baseTitle ? baseTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') : ''),
+      title: retailMaster.title,
+      original_name: product.originalName || baseTitle,
       description: product.description || '',
       technical_desc: product.technicalDesc || '',
       meta_description: product.metaDescription || '',
@@ -229,10 +241,10 @@ export async function syncProductToTypesense(product: any, promoData?: Typesense
       family: product.family || '',
       category: product.category || '',
       unit: product.unit || '',
-      price: product.price || 0,
+      price: retailMaster.price,
       price_b2b: product.priceB2b || 0,
       discgroup: product.discgroup || '',
-      stock: Math.floor((product.stock || 0) + (product.stockEk || 0)),
+      stock: retailMaster.stock,
       stock_main: Math.floor(product.stock || 0),
       stock_ek: Math.floor(product.stockEk || 0),
       image_url: product.imageUrl || '',
@@ -561,11 +573,19 @@ export async function runFastStockPriceSync() {
 
   // Mappa Standard
   for (const p of recentStandard) {
+    const retailMaster = resolveRetailMasterFields({
+      sku: p.sku || '',
+      baseTitle: '',
+      basePrice: p.price ? Number(p.price) : 0,
+      stockMain: p.stock || 0,
+      stockEk: p.stockEk || 0,
+      defaultPublishedOnWeb: true,
+    });
     docsToUpdate.push({
       id: p.id.toString(), // Gli standard usano l'UUID diretto
-      price: p.price ? Number(p.price) : 0,
+      price: retailMaster.price,
       price_b2b: p.priceB2b ? Number(p.priceB2b) : 0,
-      stock: Math.floor((p.stock || 0) + (p.stockEk || 0)),
+      stock: retailMaster.stock,
       stock_main: Math.floor(p.stock || 0),
       stock_ek: Math.floor(p.stockEk || 0)
     });
