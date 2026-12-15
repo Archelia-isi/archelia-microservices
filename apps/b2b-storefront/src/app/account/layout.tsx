@@ -83,6 +83,10 @@ export default async function AccountLayout({ children }: { children: React.Reac
                   <Link prefetch={false} href={`/account/agent-completed${tabParam}`} className="px-4 py-3 text-gray-700 hover:bg-gray-50 hover:text-brand-main font-medium transition-colors">
                     Ordini Conclusi
                   </Link>
+                  <Link prefetch={false} href="/account/favorites" className="px-4 py-3 text-gray-700 hover:bg-gray-50 hover:text-brand-main font-medium transition-colors flex items-center justify-between">
+                    <span>Liste Preferiti</span>
+                    <span className="text-rose-500" aria-hidden="true">♥</span>
+                  </Link>
                 </>
               ) : (
                 <>
@@ -131,6 +135,10 @@ export default async function AccountLayout({ children }: { children: React.Reac
                   </Link>
                   <Link prefetch={true} href={`/account/quotes${tabParam}`} className="px-4 py-3 text-gray-700 hover:bg-gray-50 hover:text-brand-main font-medium transition-colors">
                     Preventivi
+                  </Link>
+                  <Link prefetch={true} href="/account/favorites" className="px-4 py-3 text-gray-700 hover:bg-gray-50 hover:text-brand-main font-medium transition-colors flex items-center justify-between">
+                    <span>Liste Preferiti</span>
+                    <span className="text-rose-500" aria-hidden="true">♥</span>
                   </Link>
                 </>
               )}

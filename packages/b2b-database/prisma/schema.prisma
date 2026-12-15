@@ -53,6 +53,7 @@ model B2BUser {
   carts              B2BCart[]
   orders             B2BOrder[]
   fidoMovements      B2BFidoMovement[]
+  favoriteLists      B2BFavoriteList[]
 
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
@@ -143,6 +144,7 @@ model B2BPromoProspect {
   sessions             B2BSession[]
   carts                B2BCart[]
   orders               B2BOrder[]
+  favoriteLists        B2BFavoriteList[]
 
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
@@ -313,4 +315,42 @@ model B2BFidoMovement {
   @@index([userId], map: "idx_b2b_fido_movements_user")
   @@index([orderId], map: "idx_b2b_fido_movements_order")
   @@map("b2b_fido_movements")
+}
+
+model B2BFavoriteList {
+  id              String            @id @default(cuid())
+  name            String
+  description     String?
+  isDefault       Boolean           @default(false)
+
+  userId          String?
+  user            B2BUser?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  promoProspectId String?
+  promoProspect   B2BPromoProspect? @relation(fields: [promoProspectId], references: [id], onDelete: Cascade)
+
+  items           B2BFavoriteItem[]
+
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([userId], map: "idx_b2b_favorite_lists_user")
+  @@index([promoProspectId], map: "idx_b2b_favorite_lists_prospect")
+  @@map("b2b_favorite_lists")
+}
+
+model B2BFavoriteItem {
+  id              String          @id @default(cuid())
+  listId          String
+  list            B2BFavoriteList @relation(fields: [listId], references: [id], onDelete: Cascade)
+
+  sku             String
+  defaultQuantity Int             @default(1)
+  note            String?
+
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@unique([listId, sku])
+  @@index([sku], map: "idx_b2b_favorite_items_sku")
+  @@map("b2b_favorite_items")
 }

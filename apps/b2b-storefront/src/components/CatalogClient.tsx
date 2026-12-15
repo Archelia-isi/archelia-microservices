@@ -3,15 +3,25 @@
 import { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import AddToCartButton from './AddToCartButton';
+import FavoriteButton, { FavoriteButtonListOption } from './FavoriteButton';
 
 interface CatalogClientProps {
   cartType?: 'ZUCCHETTI' | 'ELMARK';
   initialProducts: any[];
   query: string;
   isAuthenticated: boolean;
+  favoriteSkuToListIds?: Record<string, string[]>;
+  favoriteLists?: FavoriteButtonListOption[];
 }
 
-export default function CatalogClient({ initialProducts, query, isAuthenticated, storeMode = 'ZUCCHETTI' }: CatalogClientProps & { storeMode?: 'ZUCCHETTI' | 'ELMARK' }) {
+export default function CatalogClient({
+  initialProducts,
+  query,
+  isAuthenticated,
+  storeMode = 'ZUCCHETTI',
+  favoriteSkuToListIds = {},
+  favoriteLists = [],
+}: CatalogClientProps & { storeMode?: 'ZUCCHETTI' | 'ELMARK' }) {
   const [activeFilters, setActiveFilters] = useState<Record<string, string[]>>({});
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [openFilterGroup, setOpenFilterGroup] = useState<string | null>(null);
@@ -247,10 +257,22 @@ export default function CatalogClient({ initialProducts, query, isAuthenticated,
             {filteredProducts.map((product: any) => {
               const totalStock = (product.stock_main || 0) + (product.stock_ek || 0) || product.stock || 0;
               const isOutOfStock = totalStock <= 0;
+              const productSku = String(product.sku || product.natural_sku || product.id || '').trim();
               return (
                 <div key={product.id} className="w-full bg-white border border-gray-100 rounded shadow-sm hover:shadow-md transition-shadow group relative flex flex-col">
-            <div className="absolute top-2 right-2 z-10 text-[10px] font-bold bg-brand-main text-white px-2 py-0.5 rounded shadow-sm">
-              B2B
+            <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
+              {productSku && (
+                <FavoriteButton
+                  sku={productSku}
+                  initialListIds={favoriteSkuToListIds[productSku] || []}
+                  lists={favoriteLists}
+                  compact
+                  isLoggedIn={isAuthenticated}
+                />
+              )}
+              <div className="text-[10px] font-bold bg-brand-main text-white px-2 py-0.5 rounded shadow-sm">
+                B2B
+              </div>
             </div>
             <div className="absolute top-2 left-2 z-10 flex flex-col gap-1">
               {storeMode === 'ELMARK' ? (

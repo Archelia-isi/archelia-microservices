@@ -13,6 +13,8 @@ import ReturnToElmarkBanner from '../../../components/ReturnToElmarkBanner';
 import StoreModeEnforcer from '../../../components/StoreModeEnforcer';
 import ProductGallery from '../../../components/ProductGallery';
 import PdfCatalogLinkHandler from '../../../components/PdfCatalogLinkHandler';
+import FavoriteButton from '../../../components/FavoriteButton';
+import { getMyFavoriteSkuLookup } from '@/app/actions/favorites';
 import { Pool } from 'pg';
 
 import { verifySession } from '@/lib/session';
@@ -55,11 +57,22 @@ export default async function ProductPage({ params, searchParams }: { params: { 
     evaluateTypesenseProductWithContext,
     fetchRuleTargetedProductsForCarousel,
   } = await import('@/lib/discount');
-  const [genericDiscount, extraDiscount, elmarkDiscounts, discountCtx] = await Promise.all([
+  const [genericDiscount, extraDiscount, elmarkDiscounts, discountCtx, favoriteLookup] = await Promise.all([
     getEffectiveDiscount(),
     getExtraAgentDiscount(),
     getEffectiveElmarkDiscounts(),
     getEffectiveClientDiscountContext(),
+    isAuthenticated
+      ? getMyFavoriteSkuLookup().catch(() => ({
+          success: false,
+          skuToListIds: {} as Record<string, string[]>,
+          lists: [],
+        }))
+      : Promise.resolve({
+          success: false,
+          skuToListIds: {} as Record<string, string[]>,
+          lists: [],
+        }),
   ]);
 
     const cookieStore = cookies();
@@ -254,6 +267,9 @@ export default async function ProductPage({ params, searchParams }: { params: { 
     });
 
   const isFromPdfCatalog = searchParams.from_pdf === '1';
+  const productSku = String(product.sku || product.natural_sku || product.id || '').trim();
+  const favoriteListOptions = (favoriteLookup.lists || []).map((l) => ({ id: l.id, name: l.name }));
+  const initialFavoriteListIds = productSku ? (favoriteLookup.skuToListIds[productSku] || []) : [];
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 py-8 md:py-12">
@@ -292,8 +308,18 @@ export default async function ProductPage({ params, searchParams }: { params: { 
           <h1 className="text-2xl md:text-3xl font-bold text-gray-900 leading-tight mb-2">
             {product.original_name || product.title}
           </h1>
-          <div className="text-base font-bold text-gray-900 font-mono mb-6">
-            {product.sku || product.natural_sku}
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <div className="text-base font-bold text-gray-900 font-mono">
+              {product.sku || product.natural_sku}
+            </div>
+            {productSku && (
+              <FavoriteButton
+                sku={productSku}
+                initialListIds={initialFavoriteListIds}
+                lists={favoriteListOptions}
+                isLoggedIn={isAuthenticated}
+              />
+            )}
           </div>
 
           {/* BUY BOX (Client Component per gestire quantità) */}

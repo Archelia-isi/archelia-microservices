@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import CatalogClient from '../../components/CatalogClient';
 import PredictiveSearchBar from '@/components/PredictiveSearchBar';
+import { getMyFavoriteSkuLookup } from '@/app/actions/favorites';
 import { cookies } from 'next/headers';
 
 export default async function CatalogPage({ searchParams }: { searchParams: { q?: string; l1?: string; l2?: string; l3?: string } }) {
@@ -14,8 +15,8 @@ export default async function CatalogPage({ searchParams }: { searchParams: { q?
 
   const { getEffectiveClientDiscountContext, evaluateTypesenseProductWithContext } = await import('@/lib/discount');
 
-  // Esegui sessione, ricerca Typesense e contesto sconti in parallelo
-  const [session, results, discountCtx] = await Promise.all([
+  // Esegui sessione, ricerca Typesense, contesto sconti e preferiti in parallelo
+  const [session, results, discountCtx, favoriteLookup] = await Promise.all([
     verifySession(),
     searchProducts(query, {
       catalogSource,
@@ -26,6 +27,11 @@ export default async function CatalogPage({ searchParams }: { searchParams: { q?
       l3: searchParams.l3,
     }),
     getEffectiveClientDiscountContext(),
+    getMyFavoriteSkuLookup().catch(() => ({
+      success: false,
+      skuToListIds: {} as Record<string, string[]>,
+      lists: [],
+    })),
   ]);
 
   if (session?.user?.mustChangePassword && !session.isPromoProspect) {
@@ -72,7 +78,14 @@ export default async function CatalogPage({ searchParams }: { searchParams: { q?
         <PredictiveSearchBar storeMode={storeMode} variant="catalog" initialQuery={query} />
       </div>
 
-      <CatalogClient initialProducts={products} query={query} isAuthenticated={isAuthenticated} storeMode={storeMode} />
+      <CatalogClient
+        initialProducts={products}
+        query={query}
+        isAuthenticated={isAuthenticated}
+        storeMode={storeMode}
+        favoriteSkuToListIds={isAuthenticated ? favoriteLookup.skuToListIds : {}}
+        favoriteLists={isAuthenticated ? favoriteLookup.lists.map((l) => ({ id: l.id, name: l.name })) : []}
+      />
     </div>
   );
 }
