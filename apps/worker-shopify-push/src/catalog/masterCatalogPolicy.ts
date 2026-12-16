@@ -153,3 +153,36 @@ export function buildShopifyWeightMeasurement(weightKg: number):
     },
   };
 }
+
+let cachedBlockedCritical: Set<string> | null = null;
+
+/**
+ * Carica gli SKU di gravità CRITICA (titoli/specifiche IA errati su nomi troncati)
+ * da mantenere forzatamente in DRAFT su Shopify finché non rigenerati dal nome completo fornitore.
+ */
+export function loadBlockedCriticalSkus(): Set<string> {
+  if (cachedBlockedCritical) return cachedBlockedCritical;
+  const baseDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
+  const candidates = [
+    path.resolve(baseDir, '../../data/blocked_critical_skus.json'),
+    path.resolve(baseDir, '../../../data/blocked_critical_skus.json'),
+    path.resolve(process.cwd(), 'apps/worker-shopify-push/data/blocked_critical_skus.json'),
+    path.resolve(process.cwd(), 'data/blocked_critical_skus.json'),
+  ];
+  const target = candidates.find((p) => fs.existsSync(p));
+  const set = new Set<string>();
+  if (target) {
+    try {
+      const arr = JSON.parse(fs.readFileSync(target, 'utf8'));
+      if (Array.isArray(arr)) {
+        for (const s of arr) {
+          if (typeof s === 'string' && s.trim()) set.add(s.trim().toUpperCase());
+        }
+      }
+    } catch {
+      // ignora JSON malformato
+    }
+  }
+  cachedBlockedCritical = set;
+  return set;
+}

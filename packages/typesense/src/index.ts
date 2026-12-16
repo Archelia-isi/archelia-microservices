@@ -1,4 +1,4 @@
-import { redis, sanitizeValidGtin } from "@archelia/core";
+import { redis, sanitizeValidGtin, isPlaceholderImageUrlPattern } from "@archelia/core";
 import { typesenseClient, PRODUCTS_COLLECTION_NAME, GUIDES_COLLECTION_NAME } from './client.js';
 import { shopifyPromoService, TypesensePromoData } from '@archelia/shopify';
 import { prisma } from '@archelia/database';
@@ -221,7 +221,8 @@ export async function syncProductToTypesense(product: any, promoData?: Typesense
       stockEk: product.stockEk || 0,
       defaultPublishedOnWeb,
     });
-    const publishedOnWeb = retailMaster.publishedOnWeb;
+    const hasPlaceholderPattern = isPlaceholderImageUrlPattern(product.imageUrl);
+    const publishedOnWeb = hasPlaceholderPattern ? false : retailMaster.publishedOnWeb;
 
     const validBarcode = sanitizeValidGtin(product.barcode);
 
@@ -432,8 +433,23 @@ export async function runBulkSync() {
     }
   }
   
+  // Evita duplicati elmark_* per gli SKU già presenti nella tabella gestionale `products`
+  const standardSkuKeys = new Set<string>();
+  for (const p of products) {
+    if (p.sku) standardSkuKeys.add(p.sku.trim().toUpperCase());
+  }
+  for (const m of mappings) {
+    if (m.zucchettiSku) standardSkuKeys.add(m.zucchettiSku.trim().toUpperCase());
+  }
+  const uniqueElmarkProducts = elmarkProducts.filter((ep) => {
+    const skuKey = String(ep.sku || '').trim().toUpperCase();
+    const codeKey = String(ep.elmarkCode || '').trim().toUpperCase();
+    return !standardSkuKeys.has(skuKey) && (!codeKey || !standardSkuKeys.has(codeKey));
+  });
+  console.log(`Filtered Elmark products to avoid duplicates: ${uniqueElmarkProducts.length} / ${elmarkProducts.length}`);
+
   // Transform ElmarkProducts to look like normal Products for Typesense
-  const elmarkProductsForSync = elmarkProducts.map(ep => {
+  const elmarkProductsForSync = uniqueElmarkProducts.map(ep => {
     // Parse tags safely if needed
     let kws: string[] = [];
     try { kws = ep.keywords ? ep.keywords.split(',').map((k: string) => k.trim()) : []; } catch(e){}

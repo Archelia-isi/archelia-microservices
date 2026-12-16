@@ -18,8 +18,8 @@ ${JSON.stringify(phase2Data, null, 2)}
 
 Fornisci in output unicamente un JSON con le seguenti chiavi:
 {
-  "technicalB2BTitle": "Titolo TECNICO B2B. MASSIMO ASSOLUTO 40 CARATTERI. È UNA REGOLA PERENTORIA. Nessun termine commerciale (vietati 'Novità', 'Acquista'). NON abbreviare parole fondamentali (es. scrivi 'Industriale' intero, non 'Ind.'). Se superi i 40 caratteri, ELIMINA i dettagli meno importanti. CONTA I CARATTERI!",
-  "seoTitle": "Titolo SEO (max 70 car). Mix accattivante tra nome prodotto e caratteristica tecnica principale per attrarre clic B2B e B2C.",
+  "technicalB2BTitle": "Titolo TECNICO B2B. MASSIMO ASSOLUTO 40 CARATTERI. È UNA REGOLA PERENTORIA. NON inventare MAI amperaggi (es. 16A), potenze (es. 60W), poli (1P/2P/3P/4P), mA o colori diversi dai DATI TECNICI: preserva ESATTAMENTE A, mA, W, Poli e suffissi colore (/BL = Nero, /WH = Bianco) presenti nei dati di input.",
+  "seoTitle": "Titolo SEO (max 70 car). Preserva ESATTAMENTE tipo prodotto, Amperaggio (A), mA, Wattaggio (W), Poli e colore dai DATI TECNICI (vietato sostituire Differenziale/Sezionatore/Driver con Magnetotermico).",
   "metaDescription": "Meta description (max 160 car). Orientata al B2C, persuasiva. È SEVERAMENTE VIETATO iniziare con parole come 'Acquista', 'Compra', 'Scopri'. Fornisci subito valore descrivendo l'utilità pratica del prodotto.",
   "metaKeywords": ["keyword", "sinonimo_regionale (es. salvavita, frutto, placca, mammut, ciabatta)", "marca_famosa_competitor (es. Bticino, Vimar, Gewiss)"]
 }`;

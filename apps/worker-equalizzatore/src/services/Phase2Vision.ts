@@ -1,4 +1,4 @@
-import { logger, env } from '@archelia/core';
+import { logger, env, isPlaceholderImageUrl } from '@archelia/core';
 
 export class Phase2Vision {
   /**
@@ -11,9 +11,9 @@ export class Phase2Vision {
     const { GoogleGenAI, Type } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
 
-    if (!imageUrl) {
-      logger.warn(`[Phase 2] Immagine mancante per ${elmarkCode}. Ritorno default.`);
-      return { visualStyle: 'Sconosciuto', materials: [], aestheticDetails: 'Nessuna immagine fornita.' };
+    if (!imageUrl || (await isPlaceholderImageUrl(imageUrl))) {
+      logger.warn(`[Phase 2] Immagine mancante o placeholder "NO IMAGE AVAILABLE" per ${elmarkCode}. Blocco analisi visiva.`);
+      return { visualStyle: 'Sconosciuto', materials: [], aestheticDetails: 'Nessuna immagine reale disponibile.' };
     }
 
     try {

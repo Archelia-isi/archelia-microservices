@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { log, env, sanitizeProductTitle } from '@archelia/core';
-import { prisma } from '@archelia/database';
+import { log, env, sanitizeProductTitle, filterOutPlaceholderImageUrls } from '@archelia/core';
+import { prisma, Prisma } from '@archelia/database';
 import {
   shopifyGraphQL,
   variantPromoPriceService,
@@ -26,6 +26,7 @@ import {
   buildShopifyWeightMeasurement,
   calculateTaxableWeightKg,
   isExcludedNonItCivilSeries,
+  loadBlockedCriticalSkus,
   loadMasterCatalogDirectives,
   type MasterCatalogDirective,
 } from './catalog/masterCatalogPolicy.js';
@@ -106,6 +107,7 @@ interface BatchSyncContext {
   elmarkHtmlMap: Map<string, string>;
   elmarkBarcodeMap: Map<string, string>;
   activePromoLocks: Map<string, ActiveVariantPromoLockInfo>;
+  placeholderCache?: Map<string, boolean>;
 }
 
 /**
@@ -1581,9 +1583,25 @@ export class ProductSyncService {
     const tags = Array.from(new Set([...generateTags(product, ctx.lookups, techData), ...buildMasterTags(directive)]));
     const isExcludedSerieCivile = isExcludedNonItCivilSeries(directive);
 
-    // 3. Validazione requisiti pubblicazione Shopify (Foto + Stock + Blacklist + Esclusione Serie Civile No-IT)
-    const expectedOrderUrls = extractOrderedImageUrls(product);
+    // 3. Validazione requisiti pubblicazione Shopify (Foto + Stock + Blacklist + Esclusione Serie Civile No-IT + Critici Bloccati)
+    const rawOrderUrls = extractOrderedImageUrls(product);
+    const { validUrls: expectedOrderUrls, removedPlaceholderUrls } = await filterOutPlaceholderImageUrls(
+      rawOrderUrls,
+      ctx.placeholderCache
+    );
+    if (removedPlaceholderUrls.length > 0 && this.deps.isWritesEnabled() && product.id) {
+      await this.deps.prisma.product
+        .update({
+          where: { id: product.id },
+          data: {
+            imageUrl: expectedOrderUrls[0] ?? null,
+            imageUrls: expectedOrderUrls.length > 0 ? expectedOrderUrls : Prisma.DbNull,
+          },
+        })
+        .catch(() => {});
+    }
     const hasPhoto = expectedOrderUrls.length > 0;
+    const isBlockedCritical = loadBlockedCriticalSkus().has(sku.toUpperCase());
     const rawStockPr = Number(product.stock ?? 0);
     const rawStockEk = Number(product.stockEk ?? 0);
     const totalStock = directive ? Number(directive.stockVendibileShopify ?? rawStockPr + rawStockEk) : rawStockPr + rawStockEk;
@@ -1591,7 +1609,7 @@ export class ProductSyncService {
     const stockEk = directive ? (rawStockEk > 0 && rawStockPr === 0 ? totalStock : 0) : rawStockEk;
     const hasStock = totalStock > 0;
     const isBlacklisted = isProductBlacklisted(product, ctx.lookups, ctx.blacklistCtx);
-    const isValidForShopify = hasPhoto && hasStock && !isBlacklisted && !isExcludedSerieCivile;
+    const isValidForShopify = hasPhoto && hasStock && !isBlacklisted && !isExcludedSerieCivile && !isBlockedCritical;
 
     const existingProductData = skuToShopifyId.get(sku) ?? skuToShopifyId.get(sku.toUpperCase());
     const existingMapping = ctx.mappingBySku.get(sku) ?? ctx.mappingBySku.get(sku.toUpperCase());
@@ -1608,8 +1626,8 @@ export class ProductSyncService {
     }
 
     let targetStatus: 'ACTIVE' | 'DRAFT';
-    if (isBlacklisted || !hasPhoto || isExcludedSerieCivile) {
-      // Guardia definitiva media + esclusione Serie Civile ELMARK non-IT (resta attiva solo MAPAM)
+    if (isBlacklisted || !hasPhoto || isExcludedSerieCivile || isBlockedCritical) {
+      // Guardia definitiva media + esclusione Serie Civile ELMARK non-IT + SKU critici bloccati
       targetStatus = 'DRAFT';
     } else {
       // SEO: un articolo non in blacklist con almeno 1 foto valida è/resta ACTIVE (Esaurito se stock 0)

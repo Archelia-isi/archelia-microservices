@@ -166,13 +166,13 @@ describe('Media-Draft Guard (nessun prodotto senza foto può restare ACTIVE)', (
   it('prodotto DRAFT con foto valida, stock 0 e NON in blacklist passa ad ACTIVE (Esaurito SEO)', async () => {
     const { svc, productSetCalls, dbUpdates, publishedIds } = buildGuardService();
     const skuMap = new Map([
-      ['E2035.40283JVL1', { id: 'gid://shopify/Product/1004', status: 'DRAFT' }],
+      ['E9999.MOCKVALID', { id: 'gid://shopify/Product/1004', status: 'DRAFT' }],
     ]);
 
     const res = await svc.syncSingleProduct(
       {
-        id: 'E2035.40283JVL1',
-        sku: 'E2035.40283JVL1',
+        id: 'E9999.MOCKVALID',
+        sku: 'E9999.MOCKVALID',
         title: 'Interruttore Magnetotermico',
         brand: 'EK',
         price: 50.49,
@@ -180,8 +180,8 @@ describe('Media-Draft Guard (nessun prodotto senza foto può restare ACTIVE)', (
         stockEk: 0,
         shopifyId: 'gid://shopify/Product/1004',
         shopifyStatus: 'DRAFT',
-        imageUrl: 'https://www.elmarkstore.eu/service/images/original/40283JVL1.png',
-        imageUrls: ['https://www.elmarkstore.eu/service/images/original/40283JVL1.png'],
+        imageUrl: 'https://res.cloudinary.com/dikvomlhu/image/upload/f_webp,q_auto/prodotti/40283JVL1.webp',
+        imageUrls: ['https://res.cloudinary.com/dikvomlhu/image/upload/f_webp,q_auto/prodotti/40283JVL1.webp'],
       },
       skuMap
     );

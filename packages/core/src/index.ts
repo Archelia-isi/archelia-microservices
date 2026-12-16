@@ -6,3 +6,4 @@ export * from './zucchettiListiniContracts.js';
 export * from './cloudinary/imageService.js';
 export * from './gtin.js';
 export * from './text.js';
+export * from './imagePlaceholder.js';

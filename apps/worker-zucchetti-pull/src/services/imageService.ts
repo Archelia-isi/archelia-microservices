@@ -1,4 +1,4 @@
-import { env, imageService as coreImageService, logger } from '@archelia/core';
+import { env, imageService as coreImageService, isPlaceholderImageUrl, logger } from '@archelia/core';
 import { prisma, Prisma } from '@archelia/database';
 
 function sameStringArray(a: unknown, b: string[]): boolean {
@@ -69,6 +69,7 @@ class ZucchettiImageSyncService {
       imageUrl: string | null;
       imageUrls: string[] | typeof Prisma.DbNull;
     }> = [];
+    const placeholderCache = new Map<string, boolean>();
 
     for (const product of products) {
       const urls = await coreImageService.getImagesForSku(product.sku);
@@ -94,9 +95,11 @@ class ZucchettiImageSyncService {
         const isExistingCloudinaryProdotti =
           currentUrl.includes('res.cloudinary.com') && currentUrl.includes('/prodotti/');
 
-        // Azzera solo se prima puntava a un'immagine Cloudinary `/prodotti/` ora rimossa dalla mappa;
-        // non toccare mai URL esterni (es. Elmark) o prodotti già privi di foto.
-        if (isExistingCloudinaryProdotti) {
+        // Azzera se prima puntava a Cloudinary `/prodotti/` rimossa oppure se l'URL esterno è un placeholder "NO IMAGE AVAILABLE"
+        const isPlaceholderExternal = currentUrl
+          ? await isPlaceholderImageUrl(currentUrl, placeholderCache)
+          : false;
+        if (isExistingCloudinaryProdotti || isPlaceholderExternal) {
           pendingUpdates.push({
             id: product.id,
             imageUrl: null,
