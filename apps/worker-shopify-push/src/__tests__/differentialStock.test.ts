@@ -100,4 +100,18 @@ describe('syncDifferentialStock: errori per SKU senza loop infinito', () => {
     assert.equal(res.updated, 2);
     assert.equal(res.errors, 0);
   });
+
+  it('rispetta il limite di costo Shopify GraphQL (< 1000 punti) suddividendo 100 SKU in batch <= 40', async () => {
+    const products = Array.from({ length: 100 }, (_, i) => mk(`SKU-${i}`, i, 0));
+    const { svc, upserts, mutations } = buildService({ products });
+    const res = await svc.syncDifferentialStock();
+    assert.equal(res.updated, 100);
+    assert.equal(res.errors, 0);
+    assert.equal(upserts.length, 100);
+    assert.equal(mutations.length, 3);
+    for (const m of mutations) {
+      const opCount = (m.match(/inventorySetOnHandQuantities/g) || []).length;
+      assert.ok(opCount <= 80, `Query cost troppo alto: ${opCount * 10} > 800`);
+    }
+  });
 });

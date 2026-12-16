@@ -585,7 +585,9 @@ export class ProductSyncService {
       const existingShopifyData = await this.fetchShopifyProducts();
       const skuToShopifyData = this.buildSkuMap(existingShopifyData);
 
-      const maxBatchSize = 100;
+      // Ogni prodotto genera 2 mutation inventorySetOnHandQuantities (PR + EK) da 10 punti ciascuna (20 punti/SKU).
+      // Con maxBatchSize = 40 -> max 800 punti per query, sempre sotto il limite Shopify di 1000 punti.
+      const maxBatchSize = 40;
 
       for (let i = 0; i < diffProducts.length; i += maxBatchSize) {
         const batch = diffProducts.slice(i, i + maxBatchSize);
