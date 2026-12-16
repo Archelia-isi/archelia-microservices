@@ -561,12 +561,21 @@ export class ProductSyncService {
         select: { zucchettiSku: true, lastSyncedStock: true, shopifyProductId: true },
       });
 
+      const masterDirectives = loadMasterCatalogDirectives();
+      const singleCheckoutLocationId = (process.env.SINGLE_CHECKOUT_LOCATION_ID || '').trim();
+      const computeTargetStock = (p: any): number => {
+        const rawTotal = Math.max(0, Math.floor((p.stock || 0) + (p.stockEk || 0)));
+        const directive = masterDirectives.get(String(p.sku || '').trim().toUpperCase());
+        const nUnits = Math.max(1, Number(directive?.nUnitaVarianteShopify) || 1);
+        return nUnits > 1 ? Math.floor(rawTotal / nUnits) : rawTotal;
+      };
+
       const mappingDict = new Map<string, any>((mappings || []).map((m: any) => [m.zucchettiSku, m]));
 
       const diffProducts = products.filter((p: any) => {
         if (p.isFlashPromoLock) return false;
         const map = mappingDict.get(p.sku);
-        const totalStock = (p.stock || 0) + (p.stockEk || 0);
+        const totalStock = computeTargetStock(p);
         if (!map) return true;
         return totalStock !== map.lastSyncedStock;
       });
@@ -607,16 +616,25 @@ export class ProductSyncService {
           const invId = sData.inventoryItemId;
           const safeAlias = `idx_${bIdx}`;
           aliasToSku.set(safeAlias, p.sku);
+          const targetStock = computeTargetStock(p);
 
-          mutationInputs.push(`
-            pr_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationPr}", quantity: ${p.stock || 0} }] }) {
-              userErrors { field message }
-            }
-            ek_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationEk}", quantity: ${p.stockEk || 0} }] }) {
-              userErrors { field message }
-            }
-          `);
-          batchUpdates.push({ sku: p.sku, totalStock: (p.stock || 0) + (p.stockEk || 0) });
+          if (singleCheckoutLocationId) {
+            mutationInputs.push(`
+              sc_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${singleCheckoutLocationId}", quantity: ${targetStock} }] }) {
+                userErrors { field message }
+              }
+            `);
+          } else {
+            mutationInputs.push(`
+              pr_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationPr}", quantity: ${p.stock || 0} }] }) {
+                userErrors { field message }
+              }
+              ek_${safeAlias}: inventorySetOnHandQuantities(input: { reason: "correction", setQuantities: [{ inventoryItemId: "${invId}", locationId: "${this.locationEk}", quantity: ${p.stockEk || 0} }] }) {
+                userErrors { field message }
+              }
+            `);
+          }
+          batchUpdates.push({ sku: p.sku, totalStock: targetStock });
         }
 
         if (mutationInputs.length > 0) {
@@ -631,13 +649,16 @@ export class ProductSyncService {
             for (const key of Object.keys(gqlRes || {})) {
               const userErrors = gqlRes[key]?.userErrors;
               if (Array.isArray(userErrors) && userErrors.length > 0) {
-                const sku = aliasToSku.get(key.replace(/^(pr|ek)_/, ''));
+                const sku = aliasToSku.get(key.replace(/^(sc|pr|ek)_/, ''));
                 const msg = String(userErrors[0].message || '');
+                const isSc = key.startsWith('sc_');
                 const isEk = key.startsWith('ek_');
                 if (sku && /not stocked at the location/i.test(msg)) {
                   // Articolo non attivo nella location Shopify: ritentare la stessa mutation non lo risolve mai.
                   const prod: any = batch.find((b2: any) => b2.sku === sku);
-                  const qty = Number((isEk ? prod?.stockEk : prod?.stock) || 0);
+                  const qty = isSc
+                    ? computeTargetStock(prod)
+                    : Number((isEk ? prod?.stockEk : prod?.stock) || 0);
                   const sData = skuToShopifyData.get(sku) ?? skuToShopifyData.get(sku.toUpperCase());
                   if (qty === 0) {
                     unstockedSkus.add(sku);
@@ -646,7 +667,7 @@ export class ProductSyncService {
                     toActivate.push({
                       sku,
                       inventoryItemId: sData.inventoryItemId,
-                      locationId: isEk ? this.locationEk : this.locationPr,
+                      locationId: isSc ? singleCheckoutLocationId : (isEk ? this.locationEk : this.locationPr),
                     });
                   } else {
                     failedSkus.add(sku);
