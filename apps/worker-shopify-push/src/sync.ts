@@ -697,10 +697,9 @@ export class ProductSyncService {
                   },
                 });
               });
-              if (typeof this.deps.prisma.$transaction === 'function') {
-                await this.deps.prisma.$transaction(upserts);
-              } else {
-                await Promise.all(upserts);
+              // Esecuzione a chunk paralleli senza interactive $transaction (evita timeout 5000ms su Neon con 40 upsert)
+              for (let c = 0; c < upserts.length; c += 10) {
+                await Promise.all(upserts.slice(c, c + 10));
               }
               // Gli SKU "non stoccati" con quantità 0 nella location sono considerati allineati (nulla da scrivere).
               result.updated += okUpdates.length - unstockedSkus.size;
