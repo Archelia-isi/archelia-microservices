@@ -973,7 +973,8 @@ export class ZucchettiPullService {
 
       for (let i = 0; i < updates.length; i += CONCURRENCY) {
         const batch = updates.slice(i, i + CONCURRENCY);
-        const promises = batch.map((u) => {
+        const nowSynced = new Date();
+        const promises = batch.map(async (u) => {
           const data =
             u.mag === 'PR'
               ? {
@@ -989,7 +990,13 @@ export class ZucchettiPullService {
                   committedStockEk: u.committedStock,
                 };
 
-          return prisma.product.updateMany({ where: { sku: u.sku }, data });
+          const prodRes = await prisma.product.updateMany({ where: { sku: u.sku }, data });
+          // Mantieni allineata anche elmark_processed_products (evita giacenze stale su viste B2B/Equalizzatore)
+          await prisma.elmarkProcessedProduct.updateMany({
+            where: { sku: u.sku },
+            data: { ...data, zucchettiStockSyncedAt: nowSynced },
+          });
+          return prodRes;
         });
 
         const batchResults = await Promise.allSettled(promises);
