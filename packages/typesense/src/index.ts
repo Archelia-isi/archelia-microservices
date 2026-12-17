@@ -7,10 +7,12 @@ import {
   isB2bDisabledSku,
 } from './b2bExclusions.js';
 import { resolveRetailMasterFields } from './masterCatalog.js';
+import { summarizeTypesenseBatchImportResults } from './batchUtils.js';
 
 export * from './client.js';
 export * from './search.js';
 export * from './b2bExclusions.js';
+export { summarizeTypesenseBatchImportResults };
 
 /**
  * Rimuove da Typesense gli articoli disattivati sul B2B che non sono pubblicati sul B2C.
@@ -568,15 +570,54 @@ export async function runFastStockPriceSync() {
     p => !isB2bDisabledSku(p.sku) && !isB2bDisabledSku(p.id)
   );
 
-  if (recentElmark.length === 0 && recentStandard.length === 0) {
+  // 3. Escludi gli Elmark già presenti nella tabella gestionale `products` o `product_mappings` (coerenza con dedup elmark_*)
+  let uniqueRecentElmark = recentElmark;
+  if (recentElmark.length > 0) {
+    const candidateSet = new Set<string>();
+    for (const ep of recentElmark) {
+      if (ep.sku) {
+        candidateSet.add(ep.sku.trim());
+        candidateSet.add(ep.sku.trim().toUpperCase());
+      }
+      if (ep.elmarkCode) {
+        candidateSet.add(ep.elmarkCode.trim());
+        candidateSet.add(ep.elmarkCode.trim().toUpperCase());
+      }
+    }
+    const candidateList = Array.from(candidateSet).filter(Boolean);
+    const [matchingProducts, matchingMappings] = await Promise.all([
+      prisma.product.findMany({
+        where: { sku: { in: candidateList } },
+        select: { sku: true },
+      }),
+      prisma.productMapping.findMany({
+        where: { zucchettiSku: { in: candidateList } },
+        select: { zucchettiSku: true },
+      }),
+    ]);
+    const standardSkuKeys = new Set<string>();
+    for (const p of matchingProducts) {
+      if (p.sku) standardSkuKeys.add(p.sku.trim().toUpperCase());
+    }
+    for (const m of matchingMappings) {
+      if (m.zucchettiSku) standardSkuKeys.add(m.zucchettiSku.trim().toUpperCase());
+    }
+    uniqueRecentElmark = recentElmark.filter((ep) => {
+      const skuKey = String(ep.sku || '').trim().toUpperCase();
+      const codeKey = String(ep.elmarkCode || '').trim().toUpperCase();
+      return !standardSkuKeys.has(skuKey) && (!codeKey || !standardSkuKeys.has(codeKey));
+    });
+  }
+
+  if (uniqueRecentElmark.length === 0 && recentStandard.length === 0) {
     console.log('Nessun prodotto da aggiornare.');
     return { synced: 0, failed: 0 };
   }
 
   const docsToUpdate: any[] = [];
 
-  // Mappa Elmark
-  for (const ep of recentElmark) {
+  // Mappa Elmark (solo quelli non duplicati da products)
+  for (const ep of uniqueRecentElmark) {
     docsToUpdate.push({
       id: `elmark_${ep.id}`,
       price: ep.price ? Number(ep.price) : 0,
@@ -617,15 +658,23 @@ export async function runFastStockPriceSync() {
     const batch = docsToUpdate.slice(i, i + batchSize);
     try {
       const results = await typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().import(batch, { action: 'update' });
-      // results restituisce un array di oggetti per ogni documento, indicando success/error
-      const successCount = results.filter((r: any) => r.success).length;
-      const errorCount = results.filter((r: any) => !r.success).length;
-      synced += successCount;
-      failed += errorCount;
-      console.log(`Batch import (update): ${successCount} success, ${errorCount} errors.`);
+      const summary = summarizeTypesenseBatchImportResults(results);
+      synced += summary.successCount;
+      failed += summary.realErrorCount;
+      console.log(`Batch import (update): ${summary.successCount} success, ${summary.skippedNotFoundCount} skipped, ${summary.realErrorCount} errors.`);
     } catch (e: any) {
-      console.error(`Errore critico in batch update:`, e.message || e);
-      failed += batch.length;
+      if (Array.isArray(e?.importResults)) {
+        const summary = summarizeTypesenseBatchImportResults(e.importResults);
+        synced += summary.successCount;
+        failed += summary.realErrorCount;
+        console.log(`Batch import (update): ${summary.successCount} success, ${summary.skippedNotFoundCount} skipped (not in Typesense), ${summary.realErrorCount} errors.`);
+        if (summary.realErrorCount > 0) {
+          console.error('Errori reali in batch update:', summary.realErrorsSample);
+        }
+      } else {
+        console.error(`Errore critico in batch update:`, e.message || e);
+        failed += batch.length;
+      }
     }
   }
 
