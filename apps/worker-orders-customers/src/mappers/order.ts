@@ -366,11 +366,11 @@ async function syncOrderToZucchettiLocked(
   }
 
   // Carica eventuali moltiplicatori Box/Kit (unitMultiplier > 1) per scaricare le unità reali in Zucchetti
-  const lineSkus = Array.from(
-    new Set(
+  const lineSkus: string[] = Array.from(
+    new Set<string>(
       (orderPayload.line_items || [])
-        .map((li: any) => (li?.sku ? String(li.sku).trim() : ''))
-        .filter(Boolean)
+        .map((li: any): string => (li?.sku ? String(li.sku).trim() : ''))
+        .filter((s: string) => s.length > 0)
     )
   );
   const skuMultiplierMap = new Map<string, number>();
