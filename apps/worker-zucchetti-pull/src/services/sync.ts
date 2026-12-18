@@ -546,6 +546,13 @@ export class ZucchettiPullService {
             family: true,
             category: true,
             brand: true,
+            title: true,
+            description: true,
+            kitTitle: true,
+            kitDescription: true,
+            kitFormatoVendita: true,
+            unitMultiplier: true,
+            grossWeight: true,
           },
         });
         const existingMap = new Map<string, ExistingDbProductSnapshot>(
@@ -637,7 +644,27 @@ export class ZucchettiPullService {
             const parsedWidth = toSafeFloat(article.ardimlar, 0);
             const parsedHeight = toSafeFloat(article.ardimalt, 0);
 
-            const existingImg = (existingMap.get(cleanSku) as { imageUrl?: string | null } | undefined)?.imageUrl || null;
+            const existingDb = existingMap.get(cleanSku) as {
+              imageUrl?: string | null;
+              kitTitle?: string | null;
+              kitDescription?: string | null;
+              kitFormatoVendita?: string | null;
+              unitMultiplier?: number | null;
+              price?: number | null;
+              grossWeight?: number | null;
+              title?: string | null;
+              description?: string | null;
+            } | undefined;
+            const existingImg = existingDb?.imageUrl || null;
+            const isKitBoxProduct = Boolean(
+              existingDb?.kitTitle || (existingDb?.unitMultiplier && existingDb.unitMultiplier > 1)
+            );
+            const kitMult =
+              isKitBoxProduct && existingDb?.unitMultiplier && existingDb.unitMultiplier > 1
+                ? existingDb.unitMultiplier
+                : 1;
+            const computedStockPr = Math.floor(Math.max(0, agg.stockPr) / kitMult);
+            const computedStockEk = Math.floor(Math.max(0, agg.stockEk) / kitMult);
             const hasOnlyBrokenSecondaryCloudinary =
               images.length > 0 && images.every((u) => /%20%28\d+%29\.webp$/i.test(u) || /\s\(\d+\)\.webp$/i.test(u));
             const shouldPreserveExistingImage = Boolean(existingImg && (images.length === 0 || hasOnlyBrokenSecondaryCloudinary));
@@ -646,9 +673,17 @@ export class ZucchettiPullService {
               where: { sku: cleanSku },
               update: {
                 ...(agg.resolvedBarcode !== null ? { barcode: agg.resolvedBarcode } : {}),
-                title: sanitizeProductTitle(article.armetatitle || article.ardesart, 150) || decodeHtmlEntities(article.ardesart) || cleanSku,
+                // Prodotti Box/Kit: preserva titolo, descrizione, prezzo Box, peso Box e unitMultiplier
+                ...(isKitBoxProduct
+                  ? {}
+                  : {
+                      title: sanitizeProductTitle(article.armetatitle || article.ardesart, 150) || decodeHtmlEntities(article.ardesart) || cleanSku,
+                      description: article.ardescat || null,
+                      unitMultiplier: toSafeFloat(article.armoltip, 1) || 1,
+                      price: agg.price,
+                      grossWeight: parsedGrossWeight,
+                    }),
                 originalName: decodeHtmlEntities(article.ardesart).trim() || article.ardesart,
-                description: article.ardescat || null,
                 technicalDesc: article.ardessup || null,
                 metaDescription: article.armetadescri || null,
                 keywords: article.arkeyword || null,
@@ -658,16 +693,14 @@ export class ZucchettiPullService {
                 category: categoryCode,
                 unit: article.arunmis1 || null,
                 unit2: article.arunmis2 || null,
-                unitMultiplier: toSafeFloat(article.armoltip, 1) || 1,
-                price: agg.price,
                 priceList: agg.priceList,
                 priceB2b: agg.priceB2b,
                 priceListB2b: agg.priceListB2b,
-                stock: agg.stockPr,
+                stock: computedStockPr,
                 rawStock: agg.rawStockPr,
                 reservedStock: agg.reservedStockPr,
                 committedStock: agg.committedStockPr,
-                stockEk: agg.stockEk,
+                stockEk: computedStockEk,
                 rawStockEk: agg.rawStockEk,
                 reservedStockEk: agg.reservedStockEk,
                 committedStockEk: agg.committedStockEk,
@@ -677,7 +710,7 @@ export class ZucchettiPullService {
                       imageUrl: images.length > 0 ? images[0] : null,
                       imageUrls: images.length > 0 ? images : Prisma.DbNull,
                     }),
-                grossWeight: parsedGrossWeight,
+                ...(isKitBoxProduct ? {} : { grossWeight: parsedGrossWeight }),
                 ...(parsedNetWeight > 0 ? { netWeight: parsedNetWeight } : {}),
                 ...(parsedVolume > 0 ? { volume: parsedVolume } : {}),
                 ...(parsedLength > 0 ? { length: parsedLength } : {}),
@@ -761,14 +794,32 @@ export class ZucchettiPullService {
             const brandCode = (article.arcodmar ?? article.armarca)?.trim() || null;
 
             try {
+              const existingSeq = existingMap.get(cleanSku) as {
+                kitTitle?: string | null;
+                unitMultiplier?: number | null;
+              } | undefined;
+              const isKitSeq = Boolean(
+                existingSeq?.kitTitle || (existingSeq?.unitMultiplier && existingSeq.unitMultiplier > 1)
+              );
+              const seqMult =
+                isKitSeq && existingSeq?.unitMultiplier && existingSeq.unitMultiplier > 1
+                  ? existingSeq.unitMultiplier
+                  : 1;
               await prisma.product.upsert({
                 where: { sku: cleanSku },
                 update: {
                   zucchettiCode: article.arcodart,
                   ...(agg.resolvedBarcode !== null ? { barcode: agg.resolvedBarcode } : {}),
-                  title: sanitizeProductTitle(article.armetatitle || article.ardesart, 150) || decodeHtmlEntities(article.ardesart) || cleanSku,
+                  ...(isKitSeq
+                    ? {}
+                    : {
+                        title: sanitizeProductTitle(article.armetatitle || article.ardesart, 150) || decodeHtmlEntities(article.ardesart) || cleanSku,
+                        description: article.ardescat || null,
+                        unitMultiplier: toSafeFloat(article.armoltip, 1) || 1,
+                        price: agg.price,
+                        grossWeight: toSafeFloat(article.arpeslor, 0),
+                      }),
                   originalName: decodeHtmlEntities(article.ardesart).trim() || article.ardesart,
-                  description: article.ardescat || null,
                   technicalDesc: article.ardessup || null,
                   metaDescription: article.armetadescri || null,
                   keywords: article.arkeyword || null,
@@ -778,20 +829,17 @@ export class ZucchettiPullService {
                   category: categoryCode,
                   unit: article.arunmis1 || null,
                   unit2: article.arunmis2 || null,
-                  unitMultiplier: toSafeFloat(article.armoltip, 1) || 1,
-                  price: agg.price,
                   priceList: agg.priceList,
                   priceB2b: agg.priceB2b,
                   priceListB2b: agg.priceListB2b,
-                  stock: agg.stockPr,
+                  stock: Math.floor(Math.max(0, agg.stockPr) / seqMult),
                   rawStock: agg.rawStockPr,
                   reservedStock: agg.reservedStockPr,
                   committedStock: agg.committedStockPr,
-                  stockEk: agg.stockEk,
+                  stockEk: Math.floor(Math.max(0, agg.stockEk) / seqMult),
                   rawStockEk: agg.rawStockEk,
                   reservedStockEk: agg.reservedStockEk,
                   committedStockEk: agg.committedStockEk,
-                  grossWeight: toSafeFloat(article.arpeslor, 0),
                   publishedOnWeb: article.arpubweb === 'S',
                   publishedOnB2b: isB2bDisabledZucchettiSku(cleanSku)
                     ? false
@@ -973,9 +1021,36 @@ export class ZucchettiPullService {
 
       for (let i = 0; i < updates.length; i += CONCURRENCY) {
         const batch = updates.slice(i, i + CONCURRENCY);
+        const batchSkus = batch.map((u) => u.sku);
+        const kitMetaRows = await prisma.product.findMany({
+          where: { sku: { in: batchSkus } },
+          select: { sku: true, unitMultiplier: true, kitTitle: true },
+        });
+        const kitMultMap = new Map(
+          kitMetaRows.map((k) => [
+            k.sku,
+            k.unitMultiplier && k.unitMultiplier > 1 ? k.unitMultiplier : 1,
+          ])
+        );
         const nowSynced = new Date();
         const promises = batch.map(async (u) => {
-          const data =
+          const mult = kitMultMap.get(u.sku) ?? 1;
+          const productStock = mult > 1 ? Math.floor(Math.max(0, u.stockNetto) / mult) : u.stockNetto;
+          const prodData =
+            u.mag === 'PR'
+              ? {
+                  stock: productStock,
+                  rawStock: u.rawStock,
+                  reservedStock: u.reservedStock,
+                  committedStock: u.committedStock,
+                }
+              : {
+                  stockEk: productStock,
+                  rawStockEk: u.rawStock,
+                  reservedStockEk: u.reservedStock,
+                  committedStockEk: u.committedStock,
+                };
+          const elmarkData =
             u.mag === 'PR'
               ? {
                   stock: u.stockNetto,
@@ -990,11 +1065,11 @@ export class ZucchettiPullService {
                   committedStockEk: u.committedStock,
                 };
 
-          const prodRes = await prisma.product.updateMany({ where: { sku: u.sku }, data });
+          const prodRes = await prisma.product.updateMany({ where: { sku: u.sku }, data: prodData });
           // Mantieni allineata anche elmark_processed_products (evita giacenze stale su viste B2B/Equalizzatore)
           await prisma.elmarkProcessedProduct.updateMany({
             where: { sku: u.sku },
-            data: { ...data, zucchettiStockSyncedAt: nowSynced },
+            data: { ...elmarkData, zucchettiStockSyncedAt: nowSynced },
           });
           return prodRes;
         });
@@ -1098,6 +1173,8 @@ export class ZucchettiPullService {
           family: true,
           category: true,
           brand: true,
+          kitTitle: true,
+          unitMultiplier: true,
         },
       });
       const oldPriceMap = new Map(existingProducts.map((p) => [p.sku, p]));
@@ -1197,7 +1274,10 @@ export class ZucchettiPullService {
           (bucket.sources.unitLve ?? 0) > 0 ||
           (bucket.sources.unitArc ?? 0) > 0;
 
-        const newPrice = hasRetailInDelta && resolved.price > 0 ? resolved.price : null;
+        const isKitPriceProtected = Boolean(
+          old.kitTitle || (old.unitMultiplier && old.unitMultiplier > 1)
+        );
+        const newPrice = !isKitPriceProtected && hasRetailInDelta && resolved.price > 0 ? resolved.price : null;
         const newPriceB2b = hasB2bOrCostInDelta && resolved.priceB2b > 0 ? resolved.priceB2b : null;
 
         if (newPrice !== null || newPriceB2b !== null) {

@@ -1297,6 +1297,8 @@ export class ProductSyncService {
       { key: 'unita_misura', name: 'Unità di Misura' },
       { key: 'listino', name: 'Listino' },
       { key: 'sconto_box', name: 'Sconto Scatola' },
+      { key: 'box_qty', name: 'Quantità Unità Box/Kit', type: 'number_integer' },
+      { key: 'formato_vendita', name: 'Formato di Vendita Kit/Box' },
       { key: 'min_qty_kit', name: 'Quantità Minima Kit Base', type: 'number_integer' },
       { key: 'collo_lungo', name: 'Collo Lungo >120cm' },
       { key: 'scheda_tecnica', name: 'Scheda Tecnica', type: 'multi_line_text_field' },
@@ -1633,19 +1635,37 @@ export class ProductSyncService {
       // SEO: un articolo non in blacklist con almeno 1 foto valida è/resta ACTIVE (Esaurito se stock 0)
       targetStatus = 'ACTIVE';
     }
-    const baseTitle = sanitizeProductTitle(product.title || product.originalName || sku, 150) || sku;
+    const productAny = product as typeof product & {
+      kitTitle?: string | null;
+      kitDescription?: string | null;
+      kitFormatoVendita?: string | null;
+    };
+    const isBoxKitProduct = Boolean(
+      productAny.kitTitle ||
+        productAny.kitFormatoVendita ||
+        (directive?.prefissoTitoloShopify && directive.prefissoTitoloShopify.trim().length > 0)
+    );
+    const boxMult = Number(product.unitMultiplier || 0);
+
+    const rawBaseTitle =
+      (productAny.kitTitle && productAny.kitTitle.trim().length > 0
+        ? productAny.kitTitle
+        : product.title || product.originalName || sku);
+    const baseTitle = sanitizeProductTitle(rawBaseTitle, 150) || sku;
     const title = sanitizeProductTitle(
       applyMasterTitlePrefix(baseTitle, directive?.prefissoTitoloShopify),
       150
     ) || baseTitle;
     const seoTitle = title;
 
-    // 4. Descrizione HTML completa da ElmarkProcessedProduct.commercialDescHtml (se presente) + bilanciatore LIFO
+    // 4. Descrizione HTML completa: priorità a kitDescription (prodotti Kit/Box), poi commercialDescHtml, poi description/technicalDesc
     const elmarkFullHtml = this.resolveElmarkCommercialHtml(sku, ctx.elmarkHtmlMap);
     const rawHtml =
-      elmarkFullHtml && elmarkFullHtml.trim().length > 0
-        ? elmarkFullHtml
-        : product.description || product.technicalDesc || '';
+      productAny.kitDescription && productAny.kitDescription.trim().length > 0
+        ? productAny.kitDescription
+        : elmarkFullHtml && elmarkFullHtml.trim().length > 0
+          ? elmarkFullHtml
+          : product.description || product.technicalDesc || '';
     const descriptionHtml = this.deps.sanitizeHtml(rawHtml);
 
     // 5. Calcolo prezzo variante rispettando Master Catalogo + eventuale lock multi-giorno attivo + barcode GS1 Modulo-10
@@ -1683,11 +1703,26 @@ export class ProductSyncService {
     }
     if (product.unit) addMetafield('custom', 'unita_misura', product.unit);
     if (product.priceList) addMetafield('custom', 'listino', product.priceList);
-    if (product.originalName) addMetafield('custom', 'nome_breve', product.originalName);
+    if (product.originalName) {
+      const nomeBreve = isBoxKitProduct
+        ? applyMasterTitlePrefix(product.originalName, directive?.prefissoTitoloShopify)
+        : product.originalName;
+      addMetafield('custom', 'nome_breve', nomeBreve);
+    }
     if (product.technicalDesc) {
       addMetafield('custom', 'scheda_tecnica', product.technicalDesc, 'multi_line_text_field');
     }
-    if (directive && directive.minQtyKitBaseMetafield > 1) {
+    if (isBoxKitProduct && boxMult > 1) {
+      addMetafield('custom', 'box_qty', String(Math.round(boxMult)), 'number_integer');
+      const formatoStr =
+        productAny.kitFormatoVendita?.trim() ||
+        directive?.prefissoTitoloShopify?.replace(/—\s*$/, '').trim() ||
+        null;
+      if (formatoStr) {
+        addMetafield('custom', 'formato_vendita', formatoStr);
+      }
+      addMetafield('mm-google-shopping', 'multipack', String(Math.round(boxMult)), 'number_integer');
+    } else if (directive && directive.minQtyKitBaseMetafield > 1) {
       addMetafield('custom', 'min_qty_kit', String(directive.minQtyKitBaseMetafield), 'number_integer');
     }
     if (directive?.multipackGoogleMerchant && directive.multipackGoogleMerchant > 1) {

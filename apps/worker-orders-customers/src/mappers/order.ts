@@ -61,7 +61,11 @@ ${xmlRigheA0001}
 /**
  * Mappa un array di Line Items Shopify in XML righe documento Zucchetti.
  */
-export function buildXmlLineItems(lineItems: any[], isLogistica: boolean = false): string {
+export function buildXmlLineItems(
+  lineItems: any[],
+  isLogistica: boolean = false,
+  skuMultiplierMap?: Map<string, number>
+): string {
   return lineItems.map((item, index) => {
     // Calcola il prezzo base unitario e sottrai la porzione di sconto totale applicata alla singola riga
     const basePrice = parseFloat(item.price || 0);
@@ -86,14 +90,20 @@ export function buildXmlLineItems(lineItems: any[], isLogistica: boolean = false
       }
     }
 
-    const priceNode = `<MVPREZZO>${finalPrice.toFixed(5)}</MVPREZZO>`;
+    // Se lo SKU è venduto a Box/Kit/Matassa (unitMultiplier > 1), scala quantità e prezzo unitario per Zucchetti
+    const rawMult = skuMultiplierMap?.get(String(sku).trim().toUpperCase()) ?? 1;
+    const mult = rawMult > 1 ? rawMult : 1;
+    const zucchettiQty = qty * mult;
+    const zucchettiUnitPrice = finalPrice / mult;
+
+    const priceNode = `<MVPREZZO>${zucchettiUnitPrice.toFixed(5)}</MVPREZZO>`;
 
     return `
       <ADHOC_DOCUMENTI_d>
         <CPROWNUM_K>${index + 1}</CPROWNUM_K>
         <MVNUMRIF_K>0</MVNUMRIF_K>
         <MVCODICE>${sku}</MVCODICE>
-        <MVQTAMOV>${item.quantity || 1}</MVQTAMOV>
+        <MVQTAMOV>${zucchettiQty}</MVQTAMOV>
         ${priceNode}
         <useMappingDirect>N</useMappingDirect>
       </ADHOC_DOCUMENTI_d>`;
@@ -355,9 +365,31 @@ async function syncOrderToZucchettiLocked(
     shippingPrice = parseFloat(sLine.price || 0);
   }
 
+  // Carica eventuali moltiplicatori Box/Kit (unitMultiplier > 1) per scaricare le unità reali in Zucchetti
+  const lineSkus = Array.from(
+    new Set(
+      (orderPayload.line_items || [])
+        .map((li: any) => (li?.sku ? String(li.sku).trim() : ''))
+        .filter(Boolean)
+    )
+  );
+  const skuMultiplierMap = new Map<string, number>();
+  if (lineSkus.length > 0) {
+    const prodMults = await prisma.product.findMany({
+      where: { sku: { in: lineSkus } },
+      select: { sku: true, unitMultiplier: true, kitTitle: true, kitFormatoVendita: true },
+    });
+    for (const pm of prodMults) {
+      const isBox = Boolean(pm.kitTitle || pm.kitFormatoVendita);
+      if (isBox && pm.unitMultiplier && pm.unitMultiplier > 1) {
+        skuMultiplierMap.set(pm.sku.trim().toUpperCase(), pm.unitMultiplier);
+      }
+    }
+  }
+
   // Generazione righe XML differenziate per politica IVA
-  const xmlRigheA0001 = buildXmlLineItems(orderPayload.line_items || [], false); // IVA Inclusa
-  const xmlRigheA0002 = buildXmlLineItems(orderPayload.line_items || [], true);  // IVA Scorporata
+  const xmlRigheA0001 = buildXmlLineItems(orderPayload.line_items || [], false, skuMultiplierMap); // IVA Inclusa
+  const xmlRigheA0002 = buildXmlLineItems(orderPayload.line_items || [], true, skuMultiplierMap);  // IVA Scorporata
 
   if (!xmlRigheA0001 && !xmlRigheA0002) {
     throw new Error('L\'ordine non ha righe valide (SKU mancanti o carrello vuoto). Impossibile importare.');

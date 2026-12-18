@@ -325,10 +325,16 @@ model Product {
   // --- Dati prodotto ---
   /// Titolo prodotto (armetatitle)
   title           String?
+  /// Titolo dedicato ai prodotti venduti a Kit / Box / Pack (protetto da sovrascrittura Zucchetti)
+  kitTitle        String?
   /// Nome articolo originale (ardesart)
   originalName    String?
   /// Descrizione completa / catalogo (ardescat) — HTML
   description     String?
+  /// Descrizione commerciale dedicata ai prodotti venduti a Kit / Box / Pack (protetta da sovrascrittura Zucchetti)
+  kitDescription  String?
+  /// Formato di vendita strutturato del kit (es. "Box 5 pz", "Matassa 10 Metri")
+  kitFormatoVendita String?
   /// Descrizione tecnica (ardessup) — coppie chiave:valore
   technicalDesc   String?
   /// SEO meta description (armetadescri)
