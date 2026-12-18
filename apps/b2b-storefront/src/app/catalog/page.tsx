@@ -3,7 +3,6 @@ import { verifySession } from '@/lib/session';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import CatalogClient from '../../components/CatalogClient';
-import PredictiveSearchBar from '@/components/PredictiveSearchBar';
 import { getMyFavoriteSkuLookup } from '@/app/actions/favorites';
 import { cookies } from 'next/headers';
 
@@ -74,8 +73,6 @@ export default async function CatalogPage({ searchParams }: { searchParams: { q?
             </p>
           )}
         </div>
-        
-        <PredictiveSearchBar storeMode={storeMode} variant="catalog" initialQuery={query} />
       </div>
 
       <CatalogClient

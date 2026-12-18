@@ -38,6 +38,7 @@ export default function PredictiveSearchBar({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const suppressAutoOpenRef = useRef<boolean>(false);
 
   const isElmark = storeMode === 'ELMARK';
   const storeLabel = isElmark ? 'Catalogo Elmark' : 'Izzo Distribuzione';
@@ -72,6 +73,9 @@ export default function PredictiveSearchBar({
 
   // Debounced predictive search contextualized by storeMode
   useEffect(() => {
+    if (suppressAutoOpenRef.current) {
+      return;
+    }
     const trimmed = query.trim();
     if (trimmed.length < 1) {
       if (abortControllerRef.current) abortControllerRef.current.abort();
@@ -85,6 +89,7 @@ export default function PredictiveSearchBar({
     }
 
     const timer = setTimeout(async () => {
+      if (suppressAutoOpenRef.current) return;
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
@@ -99,6 +104,7 @@ export default function PredictiveSearchBar({
         );
         if (!res.ok) throw new Error('Search error');
         const data = await res.json();
+        if (controller.signal.aborted || suppressAutoOpenRef.current) return;
         setResults(data.hits || []);
         setFoundCount(data.found || 0);
         setFacets(data.facets || { categories: [], brands: [] });
@@ -123,14 +129,20 @@ export default function PredictiveSearchBar({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    suppressAutoOpenRef.current = true;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    setIsOpen(false);
+    setIsLoading(false);
+    setActiveIndex(-1);
+    inputRef.current?.blur();
     if (activeIndex >= 0 && activeIndex < results.length) {
       const selected = results[activeIndex];
-      setIsOpen(false);
       router.push(`/product/${encodeURIComponent(selected.id || selected.sku)}`);
       return;
     }
     const trimmed = query.trim();
-    setIsOpen(false);
     if (trimmed) {
       router.push(`/catalog?q=${encodeURIComponent(trimmed)}`);
     } else {
@@ -216,13 +228,14 @@ export default function PredictiveSearchBar({
             autoComplete="off"
             value={query}
             onChange={(e) => {
+              suppressAutoOpenRef.current = false;
               setQuery(e.target.value);
               if (!isOpen && e.target.value.trim().length > 0) {
                 setIsOpen(true);
               }
             }}
             onFocus={() => {
-              if (query.trim().length > 0) {
+              if (!suppressAutoOpenRef.current && query.trim().length > 0) {
                 setIsOpen(true);
               }
             }}
