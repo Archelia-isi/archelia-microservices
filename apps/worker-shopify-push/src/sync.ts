@@ -981,10 +981,9 @@ export class ProductSyncService {
           });
 
           if (dbOps.length > 0) {
-            if (typeof this.deps.prisma.$transaction === 'function') {
-              await this.deps.prisma.$transaction(dbOps);
-            } else {
-              await Promise.all(dbOps);
+            // Esecuzione a chunk paralleli senza interactive $transaction (evita timeout 5000ms su Neon con molti upsert)
+            for (let c = 0; c < dbOps.length; c += 10) {
+              await Promise.all(dbOps.slice(c, c + 10));
             }
             result.updated += succeededItems;
           }
