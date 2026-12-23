@@ -298,7 +298,7 @@ export async function loadEnrichedFavoriteListsForOwner(
         isAvailable: Boolean(doc) && !disabled,
         title: doc?.title || doc?.original_name || item.sku,
         brand: doc?.brand || '',
-        imageUrl: doc?.image || (Array.isArray(doc?.images) ? doc.images[0] : null) || null,
+        imageUrl: doc?.image_url || doc?.image || (Array.isArray(doc?.images) ? doc.images[0] : null) || null,
         catalogSource: isElmark ? 'elmark' : 'zucchetti',
         discgroup: doc?.discgroup || null,
         family: doc?.family || null,
