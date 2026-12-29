@@ -53,7 +53,7 @@ export async function checkoutCart(
     // Verifica se targetUserId è un B2BUser attivo oppure un B2BPromoProspect in attivazione
     const existingActiveUser = await prisma.b2BUser.findUnique({
       where: { id: targetUserId },
-      select: { id: true, zucchettiCode: true },
+      select: { id: true, zucchettiCode: true, agentId: true, role: true },
     });
     let promoProspect = !existingActiveUser
       ? await prisma.b2BPromoProspect.findUnique({ where: { id: targetUserId } })
@@ -124,6 +124,10 @@ export async function checkoutCart(
     let orderStatus: 'DRAFT' | 'PENDING_AGENT_REVIEW' | 'APPROVED' = 'DRAFT';
     let orderNotes = '';
 
+    const isDirectOrderUser =
+      Boolean(existingActiveUser) &&
+      (session.user.role === 'ADMIN' || !existingActiveUser?.agentId);
+
     if (session.user.role === 'AGENT') {
       if (action === 'PAUSE_CART') {
         orderStatus = 'DRAFT'; // Preventivo in pausa
@@ -141,8 +145,13 @@ export async function checkoutCart(
           origQty[item.sku.toUpperCase()] = item.quantity;
         }
         orderNotes = serializeSavedOrderNotes(baseNotes, { origQty, adjusted: {} });
+      } else if (isDirectOrderUser) {
+        // Utente ADMIN o cliente attivo senza agente assegnato: invio diretto su Zucchetti senza revisione
+        orderStatus = 'APPROVED';
+        orderNotes =
+          cartType === 'ELMARK' ? 'ORDINE ELMARK - Invio diretto a Zucchetti' : 'Invio diretto a Zucchetti (senza agente)';
       } else {
-        // Normal user or Promo Prospect: Orders must be reviewed by the agent first.
+        // Normal user with assigned agent or Promo Prospect: Orders must be reviewed by the agent first.
         orderStatus = 'PENDING_AGENT_REVIEW';
         orderNotes =
           cartType === 'ELMARK' ? 'ORDINE ELMARK - Inviato per revisione' : 'Inviato per revisione agente';

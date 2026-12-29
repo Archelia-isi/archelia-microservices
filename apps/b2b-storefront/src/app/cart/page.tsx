@@ -83,14 +83,16 @@ export default async function CartPage() {
   } = await import('@/lib/discount');
   const { getPromoProspectCheckoutData } = await import('@/app/actions/promoProspects');
   const { getClientFidoSummary } = await import('@/lib/fido');
-  const [genericDiscount, extraAgentDiscount, elmarkDiscounts, discountCtx, promoCheckoutData, fidoSummary] = await Promise.all([
+  const [genericDiscount, extraAgentDiscount, elmarkDiscounts, discountCtx, promoCheckoutData, fidoSummary, targetUserRecord] = await Promise.all([
     getEffectiveDiscount(),
     getExtraAgentDiscount(),
     getEffectiveElmarkDiscounts(),
     getEffectiveClientDiscountContext(),
     getPromoProspectCheckoutData(targetUserId),
     getClientFidoSummary(targetUserId),
+    prisma.b2BUser.findUnique({ where: { id: targetUserId }, select: { id: true, agentId: true } }),
   ]);
+  const isDirectOrder = Boolean(targetUserRecord) && (session.user.role === 'ADMIN' || !targetUserRecord?.agentId);
   
   const finalItems = populatedItems.map(item => {
     if (!item.product) return { ...item, finalPrice: 0, originalPrice: 0, basePrice: 0 };
@@ -266,6 +268,7 @@ export default async function CartPage() {
             <CheckoutButtons 
               isAgent={session.user.role === 'AGENT'} 
               isImpersonating={!!impersonatedClientCode} 
+              isDirectOrder={isDirectOrder}
               promoCheckoutData={promoCheckoutData}
             />
           </div>

@@ -49,10 +49,12 @@ const FORME_GIURIDICHE = [
 export default function CheckoutButtons({
   isAgent,
   isImpersonating,
+  isDirectOrder = false,
   promoCheckoutData,
 }: {
   isAgent: boolean;
   isImpersonating: boolean;
+  isDirectOrder?: boolean;
   promoCheckoutData?: PromoCheckoutDataProp;
 }) {
   const [isPending, startTransition] = useTransition();
@@ -250,7 +252,7 @@ export default function CheckoutButtons({
               onClick={() => handleCheckoutClick('SEND_TO_ZUCCHETTI')}
               className="bg-black text-white px-8 py-3 rounded font-bold hover:bg-brand-main hover:text-black transition-colors w-full sm:w-auto disabled:opacity-50"
             >
-              {isPending ? 'Elaborazione...' : 'Invia Ordine (Revisione Agente)'}
+              {isPending ? 'Elaborazione...' : isDirectOrder ? 'Invia Ordine' : 'Invia Ordine (Revisione Agente)'}
             </button>
           </div>
           {errorMessage && !showBillingModal && (

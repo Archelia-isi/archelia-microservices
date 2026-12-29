@@ -358,7 +358,10 @@ export async function sendSavedOrder(orderId: string) {
     // Sync stock before sending
     await syncSavedOrdersStockForUser(targetUserId);
 
-    const order = await prisma.b2BOrder.findUnique({ where: { id: orderId }, include: { items: true, promoProspect: true } });
+    const order = await prisma.b2BOrder.findUnique({
+      where: { id: orderId },
+      include: { items: true, promoProspect: true, user: { select: { id: true, agentId: true, role: true } } },
+    });
     const orderOwnerId = order?.userId || order?.promoProspectId;
     if (!order || orderOwnerId !== targetUserId) {
       return { success: false, error: 'Ordine non trovato' };
@@ -389,16 +392,39 @@ export async function sendSavedOrder(orderId: string) {
     }
 
     const totalAmount = validItems.reduce((acc, item) => acc + (item.finalPrice * item.quantity), 0);
+    const isDirectOrderUser =
+      Boolean(order.user) &&
+      (session.user.role === 'ADMIN' || !order.user?.agentId);
 
-    await prisma.b2BOrder.update({
-      where: { id: orderId },
-      data: { 
-        status: 'PENDING_AGENT_REVIEW',
-        totalAmount,
-        totalIva: totalAmount * 0.22,
-        notes: order.storeMode === 'ELMARK' ? 'ORDINE ELMARK - Inviato da ordini salvati' : 'Inviato da ordini salvati'
+    if (isDirectOrderUser) {
+      const { sendB2BOrderToZucchetti } = await import('@/lib/zucchettiOrders');
+      const zRes = await sendB2BOrderToZucchetti(orderId);
+      if (!zRes.success) {
+        return {
+          success: false,
+          error: `Errore invio ordine a Zucchetti: ${zRes.error || 'Impossibile registrare il documento su Zucchetti.'}`,
+        };
       }
-    });
+      await prisma.b2BOrder.update({
+        where: { id: orderId },
+        data: {
+          status: 'APPROVED',
+          totalAmount,
+          totalIva: totalAmount * 0.22,
+          notes: order.storeMode === 'ELMARK' ? 'ORDINE ELMARK - Invio diretto a Zucchetti' : 'Invio diretto a Zucchetti (senza agente)',
+        },
+      });
+    } else {
+      await prisma.b2BOrder.update({
+        where: { id: orderId },
+        data: { 
+          status: 'PENDING_AGENT_REVIEW',
+          totalAmount,
+          totalIva: totalAmount * 0.22,
+          notes: order.storeMode === 'ELMARK' ? 'ORDINE ELMARK - Inviato da ordini salvati' : 'Inviato da ordini salvati'
+        }
+      });
+    }
 
     revalidatePath('/account/saved-orders');
     revalidatePath('/account/sent-orders');
