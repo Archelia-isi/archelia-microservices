@@ -1,10 +1,6 @@
 import { NextResponse } from 'next/server';
-import {
-  typesenseClient,
-  PRODUCTS_COLLECTION_NAME,
-  B2B_DISABLED_SKUS_FILTER,
-  isB2bDisabledSku,
-} from '@archelia/typesense/dist/client.js';
+import { isB2bDisabledSku } from '@archelia/typesense/dist/client.js';
+import { searchProducts } from '@archelia/typesense/dist/search.js';
 import { verifySession } from '@/lib/session';
 import {
   getEffectiveClientDiscountContext,
@@ -23,18 +19,15 @@ export async function GET(request: Request) {
       return NextResponse.json({ hits: [] });
     }
 
-    const filterBy = storeMode === 'ELMARK' 
-      ? `brand:=ELMARK && ${B2B_DISABLED_SKUS_FILTER}` 
-      : `brand:!=[ELMARK] && ${B2B_DISABLED_SKUS_FILTER}`;
-
     const [searchResults, session, discountCtx] = await Promise.all([
-      typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-        q: q.trim(),
-        query_by: 'sku,sku_prefixes,natural_sku,title,original_name',
-        query_by_weights: '100,80,50,40,30',
-        filter_by: filterBy,
-        sort_by: '_text_match:desc,natural_sku:asc',
-        per_page: 8
+      searchProducts(q.trim(), {
+        catalogSource: storeMode === 'ELMARK' ? 'elmark' : 'zucchetti',
+        b2bMode: true,
+        limit: 8,
+        queryByOverride: 'sku,sku_prefixes,natural_sku,title,original_name',
+        weightsOverride: '300,250,200,40,30',
+        numTyposOverride: '0,0,0,1,1',
+        prefixOverride: 'true,true,true,true,true',
       }),
       verifySession(),
       getEffectiveClientDiscountContext(),

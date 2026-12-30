@@ -3,22 +3,69 @@ import { B2B_DISABLED_SKUS_FILTER, isB2bDisabledSku } from './b2bExclusions.js';
 
 export * from './b2bExclusions.js';
 
-export async function searchProducts(q: string, options?: { includeUnpublished?: boolean, b2bMode?: boolean, sortBy?: string, limit?: number, l1?: string, l2?: string, l3?: string, catalogSource?: 'zucchetti' | 'elmark' }) {
+const B2B_QUERY_BY =
+  'sku,natural_sku,sku_prefixes,title,original_name,brand,family,product_group,category,semantic_tags,technical_desc';
+const B2B_QUERY_BY_WEIGHTS = '300,280,220,300,240,120,80,80,80,15,10';
+const B2B_NUM_TYPOS = '0,0,0,1,1,1,1,1,1,0,0';
+const B2B_PREFIX = 'true,true,true,true,true,true,true,true,true,false,false';
+
+function isExactSkuMatch(doc: any, qUpper: string): boolean {
+  if (!qUpper || qUpper === '*') return false;
+  const sku = String(doc?.sku || '').trim().toUpperCase();
+  const nat = String(doc?.natural_sku || '').trim().toUpperCase();
+  if (!sku && !nat) return false;
+  if (sku === qUpper || nat === qUpper) return true;
+  const dotIdx = sku.indexOf('.');
+  if (dotIdx >= 0 && sku.slice(dotIdx + 1) === qUpper) return true;
+  return false;
+}
+
+function mergePrioritizedHits(q: string, tiers: any[][], limit: number): any[] {
+  const qUpper = String(q || '').trim().toUpperCase();
+  const seen = new Set<string>();
+  const exactHits: any[] = [];
+  const otherHits: any[] = [];
+
+  for (const tierHits of tiers) {
+    for (const h of tierHits || []) {
+      const id = String(h?.document?.id || h?.document?.sku || '');
+      if (!id || seen.has(id)) continue;
+      if (isB2bDisabledSku(h?.document?.sku) || isB2bDisabledSku(id)) continue;
+      seen.add(id);
+      if (isExactSkuMatch(h?.document, qUpper)) {
+        exactHits.push(h);
+      } else {
+        otherHits.push(h);
+      }
+    }
+  }
+
+  return [...exactHits, ...otherHits].slice(0, limit);
+}
+
+export async function searchProducts(q: string, options?: { includeUnpublished?: boolean, b2bMode?: boolean, sortBy?: string, limit?: number, l1?: string, l2?: string, l3?: string, catalogSource?: 'zucchetti' | 'elmark', facetBy?: string, maxFacetValues?: number, queryByOverride?: string, weightsOverride?: string, numTyposOverride?: string, prefixOverride?: string }) {
   try {
     const limit = options?.limit || 50;
-    const isWildcard = !q || q === '*';
-    const baseSearchParams: any = {
-      q: q || '*',
-      query_by: 'sku_prefixes,sku,natural_sku,title,original_name,semantic_tags,brand,family,product_group,category,technical_desc,description',
-      query_by_weights: '200,180,150,100,100,100,100,80,80,80,60,50',
-      per_page: limit
-    };
+    const rawQ = (q || '').trim() || '*';
+    const isWildcard = !rawQ || rawQ === '*';
+
+    const makeBaseParams = (dropTokensThreshold: number) => ({
+      q: rawQ,
+      query_by: options?.queryByOverride || B2B_QUERY_BY,
+      query_by_weights: options?.weightsOverride || B2B_QUERY_BY_WEIGHTS,
+      num_typos: options?.numTyposOverride || B2B_NUM_TYPOS,
+      prefix: options?.prefixOverride || B2B_PREFIX,
+      drop_tokens_threshold: isWildcard ? 1 : dropTokensThreshold,
+      prioritize_exact_match: true,
+      prioritize_token_position: true,
+      ...(options?.facetBy ? { facet_by: options.facetBy } : {}),
+      ...(options?.maxFacetValues ? { max_facet_values: options.maxFacetValues } : {}),
+      per_page: limit,
+    });
 
     const baseFilters: string[] = [B2B_DISABLED_SKUS_FILTER];
-    if (!options?.includeUnpublished) {
-      if (!options?.b2bMode) {
-        baseFilters.push('publishedOnWeb:true');
-      }
+    if (!options?.includeUnpublished && !options?.b2bMode) {
+      baseFilters.push('publishedOnWeb:true');
     }
 
     if (options?.l1) baseFilters.push(`product_group:=${options.l1}`);
@@ -28,50 +75,90 @@ export async function searchProducts(q: string, options?: { includeUnpublished?:
     const buildFilter = (extra: string) => [...baseFilters, extra].join(' && ');
 
     if (options?.catalogSource === 'elmark') {
-      const sortElmark = options?.sortBy || (isWildcard ? 'natural_sku:asc' : '_text_match:desc,natural_sku:asc');
-      return await typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-        ...baseSearchParams,
-        filter_by: buildFilter('brand:=ELMARK'),
-        sort_by: sortElmark
-      });
+      const sortAvail = options?.sortBy || (isWildcard ? 'stock_ek:desc,natural_sku:asc' : '_text_match:desc,stock_ek:desc,natural_sku:asc');
+      const sortOut = options?.sortBy || (isWildcard ? 'natural_sku:asc' : '_text_match:desc,natural_sku:asc');
+
+      const runElmark = async (dropTokens: number) => {
+        const bp = makeBaseParams(dropTokens);
+        return Promise.all([
+          typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
+            ...bp,
+            filter_by: buildFilter('brand:=ELMARK && stock_ek:>0'),
+            sort_by: sortAvail,
+          }),
+          typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
+            ...bp,
+            filter_by: buildFilter('brand:=ELMARK && stock_ek:<=0'),
+            sort_by: sortOut,
+          }),
+        ]);
+      };
+
+      let [tAvail, tOut] = await runElmark(0);
+      let totalFound = (tAvail?.found || 0) + (tOut?.found || 0);
+      if (totalFound === 0 && !isWildcard && rawQ.includes(' ')) {
+        [tAvail, tOut] = await runElmark(1);
+        totalFound = (tAvail?.found || 0) + (tOut?.found || 0);
+      }
+
+      return {
+        ...(tAvail || tOut),
+        found: totalFound,
+        hits: mergePrioritizedHits(rawQ, [tAvail?.hits || [], tOut?.hits || []], limit),
+        facet_counts: tAvail?.facet_counts || tOut?.facet_counts || [],
+        _tierFacetSets: [tAvail?.facet_counts || [], tOut?.facet_counts || []],
+      };
     }
 
     // Default / Zucchetti mode:
-    // Priority 1: Main warehouse (catalog_source:=zucchetti && stock_main:>0)
-    // Priority 2: Other warehouses (catalog_source:=zucchetti && stock_main:<=0 && stock_ek:>0)
-    // Priority 3: Out of stock (catalog_source:=zucchetti && stock_main:<=0 && stock_ek:<=0)
+    // Priority: Exact SKU match first, then 2GG (stock_main > 0) -> 7GG (stock_ek > 0) -> Out of stock
     const sortTier1 = options?.sortBy || (isWildcard ? 'stock_main:desc,natural_sku:asc' : '_text_match:desc,stock_main:desc,natural_sku:asc');
     const sortTier2 = options?.sortBy || (isWildcard ? 'stock_ek:desc,natural_sku:asc' : '_text_match:desc,stock_ek:desc,natural_sku:asc');
     const sortTier3 = options?.sortBy || (isWildcard ? 'natural_sku:asc' : '_text_match:desc,natural_sku:asc');
 
-    const [tier1Res, tier2Res, tier3Res] = await Promise.all([
-      typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-        ...baseSearchParams,
-        filter_by: buildFilter('catalog_source:=zucchetti && stock_main:>0'),
-        sort_by: sortTier1
-      }),
-      typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-        ...baseSearchParams,
-        filter_by: buildFilter('catalog_source:=zucchetti && stock_main:<=0 && stock_ek:>0'),
-        sort_by: sortTier2
-      }),
-      typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-        ...baseSearchParams,
-        filter_by: buildFilter('catalog_source:=zucchetti && stock_main:<=0 && stock_ek:<=0'),
-        sort_by: sortTier3
-      })
-    ]);
+    const runZucchetti = async (dropTokens: number) => {
+      const bp = makeBaseParams(dropTokens);
+      return Promise.all([
+        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
+          ...bp,
+          filter_by: buildFilter('catalog_source:=zucchetti && stock_main:>0'),
+          sort_by: sortTier1,
+        }),
+        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
+          ...bp,
+          filter_by: buildFilter('catalog_source:=zucchetti && stock_main:<=0 && stock_ek:>0'),
+          sort_by: sortTier2,
+        }),
+        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
+          ...bp,
+          filter_by: buildFilter('catalog_source:=zucchetti && stock_main:<=0 && stock_ek:<=0'),
+          sort_by: sortTier3,
+        }),
+      ]);
+    };
 
-    const combinedHits = [
-      ...(tier1Res?.hits || []),
-      ...(tier2Res?.hits || []),
-      ...(tier3Res?.hits || [])
-    ].slice(0, limit);
+    let [tier1Res, tier2Res, tier3Res] = await runZucchetti(0);
+    let totalFound = (tier1Res?.found || 0) + (tier2Res?.found || 0) + (tier3Res?.found || 0);
+    if (totalFound === 0 && !isWildcard && rawQ.includes(' ')) {
+      [tier1Res, tier2Res, tier3Res] = await runZucchetti(1);
+      totalFound = (tier1Res?.found || 0) + (tier2Res?.found || 0) + (tier3Res?.found || 0);
+    }
+
+    const combinedHits = mergePrioritizedHits(
+      rawQ,
+      [tier1Res?.hits || [], tier2Res?.hits || [], tier3Res?.hits || []],
+      limit
+    );
 
     return {
       ...(tier1Res || tier2Res || tier3Res),
-      found: (tier1Res?.found || 0) + (tier2Res?.found || 0) + (tier3Res?.found || 0),
-      hits: combinedHits
+      found: totalFound,
+      hits: combinedHits,
+      _tierFacetSets: [
+        tier1Res?.facet_counts || [],
+        tier2Res?.facet_counts || [],
+        tier3Res?.facet_counts || [],
+      ],
     };
   } catch (error) {
     console.error('Typesense search error:', error);

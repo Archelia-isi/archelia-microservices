@@ -1,11 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import {
-  typesenseClient,
-  PRODUCTS_COLLECTION_NAME,
-  B2B_DISABLED_SKUS_FILTER,
-  isB2bDisabledSku,
-} from '@archelia/typesense/dist/client.js';
+import { isB2bDisabledSku } from '@archelia/typesense/dist/client.js';
+import { searchProducts } from '@archelia/typesense/dist/search.js';
 import { verifySession } from '@/lib/session';
 import {
   getEffectiveClientDiscountContext,
@@ -31,72 +27,22 @@ export async function GET(request: Request) {
       });
     }
 
-    const baseSearchParams = {
-      q,
-      query_by: 'sku_prefixes,sku,natural_sku,title,original_name,semantic_tags,brand,family,product_group,category,technical_desc,description',
-      query_by_weights: '200,180,150,100,100,100,100,80,80,80,60,50',
-      prefix: 'true,true,true,true,true,true,true,true,true,true,false,false',
-      facet_by: 'category,brand,family',
-      max_facet_values: 6,
-      per_page: 8
-    };
+    const [searchRes, session] = await Promise.all([
+      searchProducts(q, {
+        catalogSource: storeMode === 'ELMARK' ? 'elmark' : 'zucchetti',
+        b2bMode: true,
+        limit: 8,
+        facetBy: 'category,brand,family',
+        maxFacetValues: 6,
+      }),
+      verifySession(),
+    ]);
 
-    let rawHits: any[] = [];
-    let totalFound = 0;
-    let searchFacetSets: any[][] = [];
-    let session: any = null;
-
-    if (storeMode === 'ELMARK') {
-      const [searchRes, sess] = await Promise.all([
-        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-          ...baseSearchParams,
-          filter_by: `brand:=ELMARK && ${B2B_DISABLED_SKUS_FILTER}`,
-          sort_by: '_text_match:desc,natural_sku:asc'
-        }),
-        verifySession()
-      ]);
-
-      session = sess;
-      rawHits = (searchRes?.hits || [])
-        .filter((h: any) => !isB2bDisabledSku(h?.document?.sku) && !isB2bDisabledSku(h?.document?.id))
-        .slice(0, 8);
-      totalFound = searchRes?.found || 0;
-      searchFacetSets = [searchRes?.facet_counts || []];
-    } else {
-      const [tier1Res, tier2Res, tier3Res, sess] = await Promise.all([
-        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-          ...baseSearchParams,
-          filter_by: `catalog_source:=zucchetti && stock_main:>0 && ${B2B_DISABLED_SKUS_FILTER}`,
-          sort_by: '_text_match:desc,stock_main:desc,natural_sku:asc'
-        }),
-        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-          ...baseSearchParams,
-          filter_by: `catalog_source:=zucchetti && stock_main:<=0 && stock_ek:>0 && ${B2B_DISABLED_SKUS_FILTER}`,
-          sort_by: '_text_match:desc,stock_ek:desc,natural_sku:asc'
-        }),
-        typesenseClient.collections(PRODUCTS_COLLECTION_NAME).documents().search({
-          ...baseSearchParams,
-          filter_by: `catalog_source:=zucchetti && stock_main:<=0 && stock_ek:<=0 && ${B2B_DISABLED_SKUS_FILTER}`,
-          sort_by: '_text_match:desc,natural_sku:asc'
-        }),
-        verifySession()
-      ]);
-
-      session = sess;
-      rawHits = [
-        ...(tier1Res?.hits || []),
-        ...(tier2Res?.hits || []),
-        ...(tier3Res?.hits || [])
-      ]
-        .filter((h: any) => !isB2bDisabledSku(h?.document?.sku) && !isB2bDisabledSku(h?.document?.id))
-        .slice(0, 8);
-      totalFound = (tier1Res?.found || 0) + (tier2Res?.found || 0) + (tier3Res?.found || 0);
-      searchFacetSets = [
-        tier1Res?.facet_counts || [],
-        tier2Res?.facet_counts || [],
-        tier3Res?.facet_counts || []
-      ];
-    }
+    const rawHits = (searchRes?.hits || [])
+      .filter((h: any) => !isB2bDisabledSku(h?.document?.sku) && !isB2bDisabledSku(h?.document?.id))
+      .slice(0, 8);
+    const totalFound = searchRes?.found || 0;
+    const searchFacetSets: any[][] = searchRes?._tierFacetSets || [searchRes?.facet_counts || []];
 
     const isAuthenticated = !!session;
     const discountCtx = isAuthenticated
