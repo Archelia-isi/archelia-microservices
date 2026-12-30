@@ -272,9 +272,10 @@ export async function resolveZucchettiProductForOrderItem(
 
   const stockMain = Math.max(0, Number(zucchettiDoc?.stock_main ?? directProd?.stock_main ?? 0));
   const totalStock = Math.max(0, Number(zucchettiDoc?.stock ?? directProd?.stock ?? 0));
+  const rawStockElmark = zucchettiDoc?.stock_ek ?? zucchettiDoc?.stock_elmark;
   const stockElmark =
-    zucchettiDoc?.stock_elmark !== undefined && zucchettiDoc?.stock_elmark !== null
-      ? Math.max(0, Number(zucchettiDoc.stock_elmark))
+    rawStockElmark !== undefined && rawStockElmark !== null
+      ? Math.max(0, Number(rawStockElmark))
       : Math.max(0, totalStock - stockMain);
 
   const brandUpper = String(zucchettiDoc?.brand || directProd?.brand || '')
