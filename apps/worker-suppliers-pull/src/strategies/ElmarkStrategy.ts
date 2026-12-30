@@ -119,7 +119,7 @@ export class ElmarkStrategy implements ISupplierStrategy {
                   price: price,
                   purchasePrice: purchasePrice,
                   stockEk: totalStock,
-                  stock: totalStock, // elmark_processed_products ha stock e stockEk separati
+                  stock: 0, // Elmark è solo magazzino EK (Bulgaria); PR resta 0 finché non entra in Zucchetti
                   discgroup: discgroup
                 }
               });

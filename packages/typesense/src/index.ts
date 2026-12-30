@@ -473,13 +473,12 @@ export async function runBulkSync() {
       price: ep.price,
       priceB2b: ep.price,
       discgroup: ep.discgroup || '',
-      stock: ep.stock,
-      stock_main: ep.stock,
-      stock_ek: ep.stockEk,
+      stock: 0, // stock_main = 0: gli Elmark non in Zucchetti sono disponibili solo su EK
+      stockEk: ep.stockEk || 0,
       imageUrl: ep.imageUrl || '',
       imageUrls: ep.imageUrl ? [ep.imageUrl] : [],
-      publishedOnWeb: true, // we want them searchable in B2B
-      publishedOnB2b: true,
+      publishedOnWeb: Number(ep.price || 0) > 0,
+      publishedOnB2b: Number(ep.price || 0) > 0,
       keywords: kws,
       catalog_source: 'elmark'
     }
@@ -616,15 +615,18 @@ export async function runFastStockPriceSync() {
 
   const docsToUpdate: any[] = [];
 
-  // Mappa Elmark (solo quelli non duplicati da products)
+  // Mappa Elmark (solo quelli non duplicati da products; magazzino solo EK)
   for (const ep of uniqueRecentElmark) {
+    const hasValidPrice = Number(ep.price || 0) > 0;
+    const ekQty = Math.floor(Number(ep.stockEk || 0));
     docsToUpdate.push({
       id: `elmark_${ep.id}`,
       price: ep.price ? Number(ep.price) : 0,
       price_b2b: ep.price ? Number(ep.price) : 0,
-      stock: ep.stock || 0,
-      stock_main: ep.stock || 0,
-      stock_ek: ep.stockEk || 0
+      stock: ekQty,
+      stock_main: 0,
+      stock_ek: ekQty,
+      publishedOnB2b: hasValidPrice
     });
   }
 

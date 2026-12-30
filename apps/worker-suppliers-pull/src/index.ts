@@ -11,9 +11,9 @@ async function bootstrap() {
 
   const pullQueue = new Queue(QUEUE_NAME, { connection: connection as any, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
 
-  // Schedulazione Cron Job: ogni notte alle 02:00 per Elmark
+  // Schedulazione Cron Job: ogni notte alle 01:00 per Elmark (prima di worker-zucchetti-pull delle 02:00)
   await pullQueue.add('pull-elmark-nightly', { supplier: 'ELMARK', action: 'FULL_SYNC' }, {
-    repeat: { pattern: '0 2 * * *' },
+    repeat: { pattern: '0 1 * * *' },
     jobId: 'cron-elmark-pull'
   });
 
