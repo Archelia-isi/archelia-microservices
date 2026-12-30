@@ -34,7 +34,7 @@ export const B2B_DISABLED_SKUS_TYPESENSE_LIST = B2B_DISABLED_SKUS.map(
   (sku) => `\`${sku}\``
 ).join(',');
 
-export const B2B_DISABLED_SKUS_FILTER = `sku:!=[${B2B_DISABLED_SKUS_TYPESENSE_LIST}]`;
+export const B2B_DISABLED_SKUS_FILTER = `sku:!=[${B2B_DISABLED_SKUS_TYPESENSE_LIST}] && price_b2b:>0`;
 
 export function isB2bDisabledSku(skuOrId?: string | null): boolean {
   if (!skuOrId) return false;
