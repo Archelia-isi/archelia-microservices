@@ -109,11 +109,7 @@ export class ImageService {
       return hasParentheses && !isOne;
     });
 
-    const effective = filtered.length > 0
-      ? filtered
-      : publicIds.filter(pid => !/\(1\)\s*$/.test(pid));
-
-    return effective.map(pid => this.buildImageUrl(pid));
+    return filtered.map(pid => this.buildImageUrl(pid));
   }
 
   async getAllPublicIdsForSku(sku: string): Promise<{ public_id: string; url: string; name: string }[]> {
